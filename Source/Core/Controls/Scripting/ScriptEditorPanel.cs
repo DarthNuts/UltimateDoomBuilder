@@ -97,6 +97,7 @@ namespace CodeImp.DoomBuilder.Controls
 			PreviewKeyDown += new PreviewKeyDownEventHandler(ScriptEditorPanel_PreviewKeyDown);
 			KeyDown += new KeyEventHandler(ScriptEditorPanel_KeyDown);
 			KeyUp += new KeyEventHandler(ScriptEditorPanel_KeyDown);
+			errorlist.ItemActivate += errorlist_ItemActivate;     // ZT
 		}
 		
 		// This initializes the control
@@ -586,6 +587,34 @@ namespace CodeImp.DoomBuilder.Controls
 			tabs.TabPages.Add(tab);
 			tabs.SelectedTab = tab;
 			return tab;
+		}
+
+		// ZT: двойной щелчок (Enter) по ошибке — открыть её файл и перейти к строке: файл с диска (проверка скриптов мода,
+		// проверки проекта) — своей вкладкой, лампа карты (SCRIPTS и т. п.) — уже открытой вкладкой с тем же именем
+		private void errorlist_ItemActivate(object sender, EventArgs e)
+		{
+			if(errorlist.SelectedItems.Count == 0) return;
+			if(!(errorlist.SelectedItems[0].Tag is CompilerError)) return;     // CompilerError — структура
+			CompilerError err = (CompilerError)errorlist.SelectedItems[0].Tag;
+			if(string.IsNullOrEmpty(err.filename)) return;
+			ScriptDocumentTab target = null;
+			if(Path.IsPathRooted(err.filename) && File.Exists(err.filename) && CodeImp.DoomBuilder.ZT.ZTMapTools.OpenScriptFile(err.filename, true))
+				target = ActiveTab;
+			else
+			{
+				string name = err.filename.TrimStart('?');
+				foreach(ScriptDocumentTab t in tabs.TabPages)
+					if(string.Equals(t.Filename, name, StringComparison.OrdinalIgnoreCase) ||
+					   string.Equals(Path.GetFileName(t.Filename ?? ""), Path.GetFileName(name), StringComparison.OrdinalIgnoreCase))
+					{
+						target = t;
+						break;
+					}
+				if(target != null) tabs.SelectedTab = target;
+			}
+			if(target == null) return;
+			if(err.linenumber != CompilerError.NO_LINE_NUMBER) target.MoveToLine(err.linenumber);
+			target.Focus();
 		}
 
 		// ZT: открытые вкладки (для MCP и перечитывания файлов после «Получить»)

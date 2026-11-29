@@ -421,11 +421,13 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			    Schema("button!", "string", "текст кнопки (точно или подстрока)",
 			           "window", "string", "подстрока заголовка окна"), true, a => ToolResult.Text(UiAutomation.Click(Str(a, "window"), Str(a, "button"))));
 
-			Add("ui_select_rows", "Выделить строки списка в окне UDB (списки нумеруются по порядку в окне, как в ui_windows).",
+			Add("ui_select_rows", "Выделить строки списка в окне UDB (списки нумеруются по порядку в окне, как в ui_windows); " +
+			    "activate — ещё и «двойной щелчок» по первой (Enter в списке): например, перейти к ошибке в редакторе скриптов.",
 			    Schema("rows!", "integer[]", "номера строк",
 			           "list", "integer", "номер списка в окне, по умолчанию 0",
-			           "window", "string", "подстрока заголовка окна"), true, a =>
-			    ToolResult.Text(UiAutomation.SelectRows(Str(a, "window"), Int(a, "list", 0), Ints(a, "rows"))));
+			           "window", "string", "подстрока заголовка окна",
+			           "activate", "boolean", "после выделения — Enter (ItemActivate)"), true, a =>
+			    ToolResult.Text(UiAutomation.SelectRows(Str(a, "window"), Int(a, "list", 0), Ints(a, "rows"), Bool(a, "activate", false))));
 
 			Add("ui_set_text", "Ввести текст в поле окна UDB (поля нумеруются по порядку, как в ui_windows).",
 			    Schema("text!", "string", "текст",
@@ -476,6 +478,26 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			    "повторно не собирается), плагин скачивает изменившиеся файлы и перечитывает ресурсы UDB. Идёт в фоне: ход — " +
 			    "map_info → zt.build.", Schema("dest", "string", "папка для файлов (по умолчанию — папка GZDoom из настроек)"), true,
 			    a => ToolResult.Text(plug.GetBuild(Str(a, "dest"))));
+
+			Add("zt_project_checks", "Плагин ZT: быстрые проверки проекта (ZT/workbench-plan.md §12) — имена не из ASCII, копии «* (1)», " +
+			    "CRLF menudef.txt, ключи LANGUAGE, звуки SNDINFO, кадры спрайтов; строки, звуки и спрайты игры (gzdoom.pk3, IWAD, " +
+			    "сторонние pk3) считаются определёнными. changed_only — только в изменённых файлах рабочей копии (как перед «Отправить»).",
+			    Schema("changed_only", "boolean", "только изменённые файлы"), false, a =>
+			{
+				string dir = plug.ProjectDirForMcp;
+				if(!ProjectMap.IsProjectDir(dir)) return ToolResult.Error("папка проекта не выбрана");
+				List<ZTMapMerge.Checks.CheckIssue> issues = plug.RunProjectChecks(dir);
+				if(Bool(a, "changed_only", false)) issues = plug.ChangedOnlyForMcp(dir, issues);
+				return ToolResult.Json(new Dictionary<string, object>
+				{
+					{ "errors", issues.Count(i => i.Severity == ZTMapMerge.Checks.CheckSeverity.Error) }, { "total", issues.Count },
+					{ "issues", issues.Select(i => (object)new Dictionary<string, object>
+						{
+							{ "severity", i.Severity == ZTMapMerge.Checks.CheckSeverity.Error ? "error" : "warning" }, { "check", i.Check },
+							{ "file", i.File }, { "line", i.Line }, { "message", i.Message }
+						}).ToList() }
+				});
+			});
 
 			Add("zt_ci_status", "Плагин ZT: итог сборки и проверок на машине после «Отправить» / «Получить» (WAD, pk3, ZScript полным " +
 			    "набором модов): «идёт: …», «ok <ветка> <коммит>», «fail …» с ошибками. start — запустить сейчас для текущей ветки.",

@@ -10,7 +10,8 @@ using System.Windows.Forms;
 
 namespace CodeImp.DoomBuilder.ZTProject
 {
-	internal enum FileConflictAction { Cancel, Apply, AskAi }
+	// Итог окна конфликтов (файлов и карт): отменить слияние, завершить с выбором, попросить ИИ свести
+	internal enum ConflictAction { Cancel, Apply, AskAi }
 
 	// Конфликт в обычном файле (скрипт, src/, картинка, звук) при «Получить»: что сделали стороны
 	internal sealed class FileConflict
@@ -61,7 +62,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			return list;
 		}
 
-		public static FileConflictAction Ask(IWin32Window owner, string dir, List<FileConflict> files, int mapconflicts, bool canai)
+		public static ConflictAction Ask(IWin32Window owner, string dir, List<FileConflict> files, int mapconflicts, bool canai)
 		{
 			using(Form f = new Form
 			{
@@ -127,7 +128,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				f.Controls.Add(hint);
 				f.Controls.Add(bottom);
 				DialogResult r = f.ShowDialog(owner);
-				return r == DialogResult.OK ? FileConflictAction.Apply : r == DialogResult.Yes ? FileConflictAction.AskAi : FileConflictAction.Cancel;
+				return r == DialogResult.OK ? ConflictAction.Apply : r == DialogResult.Yes ? ConflictAction.AskAi : ConflictAction.Cancel;
 			}
 		}
 

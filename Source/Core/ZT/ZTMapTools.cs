@@ -160,6 +160,12 @@ namespace CodeImp.DoomBuilder.ZT
 
 		// Открыть файл (например, из src/ рабочей копии) во вкладке редактора скриптов карты. keepws — не срезать хвостовые
 		// пробелы при сохранении. false — карта не открыта или файл не прочитан.
+		// Скомпилировать скрипты открытой карты сейчас (BEHAVIOR во временном WAD UDB). true — без ошибок
+		public static bool CompileScripts()
+		{
+			return General.Map != null && General.Map.ZTCompileScripts();
+		}
+
 		public static bool OpenScriptFile(string path, bool keepws)
 		{
 			if(General.Map == null || !File.Exists(path)) return false;

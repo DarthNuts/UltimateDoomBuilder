@@ -160,7 +160,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 		#region ================== Window
 
 		// Окно конфликтов. canshow — карта файла открыта в UDB. true — «Завершить слияние», false — «Отменить слияние».
-		public static bool Ask(IWin32Window owner, List<MapConflictFile> files, Func<MapConflictFile, bool> canshow)
+		public static ConflictAction Ask(IWin32Window owner, List<MapConflictFile> files, Func<MapConflictFile, bool> canshow, bool canai)
 		{
 			using(Form f = new Form
 			{
@@ -253,8 +253,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 				FlowLayoutPanel bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 40, Padding = new Padding(6) };
 				Button cancel = new Button { Text = "Отменить слияние", DialogResult = DialogResult.Cancel, Width = 130 };
 				Button ok2 = new Button { Text = "Завершить слияние", DialogResult = DialogResult.OK, Width = 140 };
+				// Claude на машине сводит в своей рабочей копии (как для обычных файлов — BuilderPlug.AskAiMerge)
+				Button ai = new Button { Text = "Попросить ИИ свести", DialogResult = DialogResult.Yes, Width = 150, Enabled = canai };
 				bottom.Controls.Add(cancel);
 				bottom.Controls.Add(ok2);
+				bottom.Controls.Add(ai);
 				f.CancelButton = cancel;
 
 				f.Controls.Add(lv);
@@ -264,7 +267,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 				f.Controls.Add(bottom);
 				refresh();
 				if(lv.Items.Count > 0) lv.Items[0].Selected = true;
-				return f.ShowDialog(owner) == DialogResult.OK;
+				DialogResult r = f.ShowDialog(owner);
+				return r == DialogResult.OK ? ConflictAction.Apply : r == DialogResult.Yes ? ConflictAction.AskAi : ConflictAction.Cancel;
 			}
 		}
 

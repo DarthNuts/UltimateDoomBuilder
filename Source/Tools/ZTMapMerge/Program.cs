@@ -29,7 +29,9 @@ namespace ZTMapMerge
 				if(args.Length >= 4 && args[0] == "merge") return MergeCmd(args[1], args[2], args[3], args.Length >= 5 ? args[4] : args[2]);
 				if(args.Length == 3 && args[0] == "summary") return SummaryCmd(args[1], args[2]);
 				if(args.Length >= 2 && args[0] == "roundtrip") return RoundtripCmd(args.Skip(1));
-				Console.Error.WriteLine("ZTMapMerge merge <база> <наша> <их> [<результат>] | summary <старая> <новая> | roundtrip <файл>…");
+				if(args.Length >= 2 && args[0] == "check") return CheckCmd(args[1], args.Skip(2));
+				Console.Error.WriteLine("ZTMapMerge merge <база> <наша> <их> [<результат>] | summary <старая> <новая> | roundtrip <файл>… | " +
+				                        "check <проект> [<архив игры>…]");
 				return 2;
 			}
 			catch(Exception ex)
@@ -37,6 +39,18 @@ namespace ZTMapMerge
 				Console.Error.WriteLine("ZTMapMerge: " + ex.Message);
 				return 2;
 			}
+		}
+
+		// Быстрые проверки проекта (ZT/workbench-plan.md §12); код 1 — есть ошибки
+		private static int CheckCmd(string project, IEnumerable<string> extra)
+		{
+			DateTime start = DateTime.Now;
+			List<Checks.CheckIssue> issues = Checks.ProjectChecks.Run(project, extra);
+			foreach(Checks.CheckIssue i in issues) Console.WriteLine(i);
+			int errors = issues.Count(i => i.Severity == Checks.CheckSeverity.Error);
+			Console.Error.WriteLine("ZTMapMerge check: ошибок " + errors + ", предупреждений " + (issues.Count - errors) + " за " +
+			                        (int)(DateTime.Now - start).TotalMilliseconds + " мс");
+			return errors > 0 ? 1 : 0;
 		}
 
 		private static UdmfMap Load(string path)

@@ -145,7 +145,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			    "«Картинка карты» (схема видимой области, картинкой в следующем сообщении), screenshot — «Скриншот» окна UDB, file — " +
 			    "«Файл…» без окна (path: файл проекта — путь в поле запроса, картинка вне проекта — вложением). Ответ — что сделано, " +
 			    "текст поля и ожидающие картинки.",
-			    Schema("kind", "string", "selection (по умолчанию) | map_image | screenshot | file",
+			    Schema("kind", "string", "selection (по умолчанию) | map_image | screenshot | file | clipboard (вставка в поле запроса, как Ctrl+V: картинка — вложением, текст — текстом)",
 			           "path", "string", "для file: путь файла на ПК"), true, a =>
 			{
 				string kind = Str(a, "kind") ?? "selection", done;
@@ -154,6 +154,10 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 					case "selection": plug.AttachSelectionForMcp(); done = "выделенное"; break;
 					case "map_image": done = plug.AttachMapImage() ?? "карта не открыта"; break;
 					case "screenshot": done = plug.AttachScreenshot(); break;
+					case "clipboard":
+						plug.ChatPanelForMcp.PasteForMcp();      // как Ctrl+V в поле запроса
+						done = "вставка из буфера";
+						break;
 					case "file":
 						if(string.IsNullOrEmpty(Str(a, "path"))) return ToolResult.Error("нужен path");
 						done = plug.AttachFile(Str(a, "path"));
@@ -183,9 +187,20 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			Add("chat_answer", "Чат Claude в UDB: ответить на запрос разрешения («Разрешить» / «Отклонить») или на вопрос Claude " +
 			    "(AskUserQuestion — вопросы в chat_log.question): answers — {текст вопроса: вариант или свой текст}; allow=false — «Не отвечать».",
 			    Schema("allow", "boolean", "разрешить (для вопроса: false — не отвечать)",
-			           "answers", "object", "ответы на вопрос Claude: {\"текст вопроса\": \"вариант\"}"), true, a =>
+			           "answers", "object", "ответы на вопрос Claude: {\"текст вопроса\": \"вариант\"}",
+			           "plan", "string", "ответ на план (ExitPlanMode, chat_log.plan): acceptEdits | manual | auto — выполнять в этом режиме, keep — доработать",
+			           "feedback", "string", "для plan=keep: что доработать"), true, a =>
 			{
 				Chat.ChatPanel p = plug.ChatPanelForMcp;
+				if(p.PlanPending)
+				{
+					string choice = Str(a, "plan");
+					if(choice != "acceptEdits" && choice != "manual" && choice != "auto" && choice != "keep")
+						return ToolResult.Error("ждёт ответа на план: plan = acceptEdits | manual | auto | keep");
+					if(choice == "keep") p.SetInputText(Str(a, "feedback"));
+					string err = p.AnswerPlan(choice);
+					return err == null ? ToolResult.Text("ответ на план отправлен") : ToolResult.Error(err);
+				}
 				if(p.QuestionPending)
 				{
 					Dictionary<string, object> answers = Arg(a, "answers") as Dictionary<string, object>;
@@ -210,9 +225,34 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 					{ "running", s != null && s.Running }, { "busy", s != null && s.Busy }, { "session", s != null ? s.SessionId : null },
 					{ "permission_pending", plug.ChatPanelForMcp.PermissionPending },
 					{ "question", plug.ChatPanelForMcp.QuestionPending ? plug.ChatPanelForMcp.PendingQuestions : null },
+					{ "plan", plug.ChatPanelForMcp.PendingPlan }, { "mode", plug.ChatPanelForMcp.Mode },
 					{ "text", t.Length > n ? t.Substring(t.Length - n) : t }
 				});
 			});
+
+			Add("chat_list", "Чат Claude в UDB: чаты этой рабочей копии на машине (как окно «Чаты…»): id, название, первый запрос, " +
+			    "запросов, когда менялся. Продолжить — chat_start resume=<id> (история появится в панели).", Schema(), false, a =>
+			{
+				List<Chat.ChatInfo> list = plug.LoadChatList();
+				return ToolResult.Json(list.Select(c => (object)new Dictionary<string, object>
+				{
+					{ "id", c.Id }, { "title", c.Title }, { "named", c.Name.Length > 0 }, { "prompts", c.Prompts },
+					{ "updated", c.Updated.ToString("yyyy-MM-dd HH:mm") }, { "entry", c.Entry }
+				}).ToList());
+			});
+
+			Add("chat_rename", "Чат Claude в UDB: название чата (в ~/.zt/chat-names.json на машине); пустое — снова по первому запросу.",
+			    Schema("session!", "string", "id чата", "name", "string", "название"), true, a =>
+			{
+				string err = plug.RenameChat(Str(a, "session"), Str(a, "name") ?? "");
+				return err == null ? ToolResult.Text("сохранено") : ToolResult.Error(err);
+			});
+
+			Add("chat_set_mode", "Чат Claude в UDB: выбрать режим разрешений в списке панели, как пользователь — auto (Авто), manual " +
+			    "(Спрашивать), acceptEdits (Принимать правки), plan (План), bypassPermissions (Без вопросов: UDB спросит подтверждение " +
+			    "окном — ui_windows / ui_click). Идущему сеансу режим меняется на ходу; итог — в chat_log (mode, «режим: …»).",
+			    Schema("mode!", "string", "auto | manual | acceptEdits | plan | bypassPermissions"), true, a =>
+				plug.SelectChatModeForMcp(Str(a, "mode")) ? ToolResult.Text("выбран в панели; итог — chat_log") : ToolResult.Error("неизвестный режим"));
 
 			Add("zt_test_map", "Плагин ZT: тест открытой карты в игре — GZDoom в порядке ZeroTolerance.bat, src/ вместо собранного pk3, " +
 			    "карта из UDB со скомпилированными скриптами. Игра открывается на экране пользователя. В ответе — лог GZDoom.",

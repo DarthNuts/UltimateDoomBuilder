@@ -31,6 +31,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		private volatile bool ready;
 		public event Action<string> Info;                                     // служебное: stderr, состояние
 		public event Action<int> Exited;                                      // процесс завершился (код)
+		public event Action<string> ModeReported;                             // режим разрешений из system init (каждый ход)
+		public event Action<string, string> ModeResult;                       // режим, ошибка (null — включён)
 
 		#endregion
 
@@ -41,6 +43,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		private readonly object writelock = new object();
 		private int nextid;
 		private volatile bool streamedtext;    // в этом ходе текст уже шёл кусками — целое сообщение не дублировать
+		private readonly Dictionary<string, string> pendingmode = new Dictionary<string, string>();   // id запроса -> режим
 
 		#endregion
 
@@ -127,14 +130,22 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			});
 		}
 
-		private void Control(string subtype, Dictionary<string, object> extra)
+		private string NewId() { return "udb" + Interlocked.Increment(ref nextid); }
+
+		private void Control(string subtype, Dictionary<string, object> extra, string id = null)
 		{
 			Dictionary<string, object> req = new Dictionary<string, object> { { "subtype", subtype } };
 			if(extra != null) foreach(KeyValuePair<string, object> kv in extra) req[kv.Key] = kv.Value;
-			Write(new Dictionary<string, object>
-			{
-				{ "type", "control_request" }, { "request_id", "udb" + Interlocked.Increment(ref nextid) }, { "request", req }
-			});
+			Write(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", id ?? NewId() }, { "request", req } });
+		}
+
+		// Режим разрешений на ходу (как переключатель в Claude Desktop): auto, manual, acceptEdits, plan, bypassPermissions.
+		// Итог — событие ModeResult: CLI отвечает control_response (success или error с причиной)
+		public void SetMode(string mode)
+		{
+			string id = NewId();
+			lock(pendingmode) pendingmode[id] = mode;
+			Control("set_permission_mode", new Dictionary<string, object> { { "mode", mode } }, id);
 		}
 
 		// Остановить текущий ход (как Esc в терминале): сеанс остаётся, историю можно продолжать
@@ -200,6 +211,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 						// init приходит перед каждым ходом: о сессии и MCP сообщать один раз
 						bool first = SessionId == null;
 						SessionId = S(m, "session_id");
+						// режим разрешений — каждый ход: Claude мог сменить его сам (EnterPlanMode) или после принятого плана
+						string pm = S(m, "permissionMode");
+						if(!string.IsNullOrEmpty(pm)) Raise(ModeReported, pm);
 						if(!first) break;
 						Raise(SessionStarted, SessionId);
 						foreach(Dictionary<string, object> srv in L(m, "mcp_servers").OfType<Dictionary<string, object>>())
@@ -209,7 +223,21 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 
 				case "control_response":
 				{
-					// ответ на initialize — Claude Code запущен и принимает сообщения (сессия появится с первым ходом)
+					// ответ на смену режима — итог; иначе первый ответ — на initialize: Claude Code запущен и принимает
+					// сообщения (сессия появится с первым ходом)
+					Dictionary<string, object> resp = D(m, "response");
+					string rid = S(resp, "request_id"), mode = null;
+					bool ismode;
+					lock(pendingmode)
+					{
+						ismode = rid != null && pendingmode.TryGetValue(rid, out mode);
+						if(ismode) pendingmode.Remove(rid);
+					}
+					if(ismode)
+					{
+						Raise(ModeResult, mode, S(resp, "subtype") == "error" ? (S(resp, "error") ?? "ошибка") : null);
+						break;
+					}
 					if(!ready) { ready = true; Raise(Ready, ""); }
 					break;
 				}

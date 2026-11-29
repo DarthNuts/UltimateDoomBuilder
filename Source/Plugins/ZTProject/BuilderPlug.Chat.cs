@@ -47,6 +47,18 @@ namespace CodeImp.DoomBuilder.ZTProject
 		private string ChatCommand { get { return chatcommand ?? General.Settings.ReadPluginSetting("chatcommand", ""); } }
 		internal string chatcommand;     // на один сеанс (MCP chat_start command — учебный «claude» для проверки)
 
+		// Режим разрешений Claude Code, выбранный в панели (по умолчанию — как было: правки без вопросов)
+		private string ChatMode
+		{
+			get
+			{
+				string m = General.Settings.ReadPluginSetting("chatmode", "acceptEdits");
+				return ChatPanel.Modes.Any(x => x[0] == m) ? m : "acceptEdits";
+			}
+			set { General.Settings.WritePluginSetting("chatmode", value); }
+		}
+		private string chatmodegood = "acceptEdits";    // режим, который сеанс точно принял (откат при отказе)
+
 		#endregion
 
 		#region ================== Interface
@@ -60,6 +72,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatpanel.StopRequested += () => { if(chat != null && chat.Running) chat.Interrupt(); };
 			chatpanel.NewChatRequested += () => StartChat(null);
 			chatpanel.ResumeRequested += () => StartChat(ChatLastSession.Length > 0 ? ChatLastSession : null);
+			chatpanel.ChatsRequested += ChooseChat;
 			chatpanel.AttachRequested += AttachSelection;
 			chatpanel.MapImageRequested += () => AttachMapImage();
 			chatpanel.ScreenshotRequested += () => AttachScreenshot();
@@ -67,6 +80,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatpanel.OutFileClicked += name => DownloadOutFile(name, true);
 			chatpanel.GetRequested += () => Get();
 			chatpanel.PermissionAnswered += (id, allow, input) => { if(chat != null && chat.Running) chat.Answer(id, allow, input, null); };
+			chatpanel.SetMode(ChatMode);
+			chatpanel.ModeChanged += ChatModeChanged;
+			chatpanel.PlanAnswered += PlanAnswered;
 			menu.DropDownItems.Insert(0, new ToolStripMenuItem("Чат с Claude", null, (s, e) => ShowChat()));
 			menu.DropDownItems.Insert(1, new ToolStripSeparator());
 		}
@@ -118,8 +134,19 @@ namespace CodeImp.DoomBuilder.ZTProject
 			}
 			catch(Exception ex) { return Fail("не удалось подготовить машину: " + ex.Message.Split('\n')[0]); }
 
+			// Продолжение чата: прежние запросы и ответы — из файла сессии на машине (Claude помнит их и так, панель — нет)
+			List<string[]> history = null;
+			string histerr = null;
+			if(resume != null)
+			{
+				try { history = ChatList.ParseHistory(Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "python3 -" }), ChatList.HistoryScript(resume), 60000)); }
+				catch(Exception ex) { histerr = ex.Message.Split('\n')[0]; }
+			}
+
 			string cmd = ChatCommand.Length > 0 ? ChatCommand : "bash ~/.zt/chat.sh";
 			if(resume != null) cmd += " --resume " + resume;
+			cmd += " --permission-mode " + chatpanel.Mode;
+			chatmodegood = chatpanel.Mode;
 			chat = new ChatSession();
 			ChatSession me = chat;
 			chat.SessionStarted += id => Ui(() => { if(me != chat) return; ChatLastSession = id; chatpanel.SetStatus("сессия " + id, true, chat.Busy); });
@@ -129,9 +156,19 @@ namespace CodeImp.DoomBuilder.ZTProject
 			{
 				if(me != chat) return;
 				General.Interface.SelectDocker(chatdocker);     // ждёт человека — панель выдвинуть
-				// вопрос Claude — варианты ответа, а не «Разрешить / Отклонить»
+				// вопрос Claude — варианты ответа, готовый план — «Выполнять / Доработать», остальное — «Разрешить / Отклонить»
 				if(tool == "AskUserQuestion") chatpanel.AskQuestions(id, input);
+				else if(tool == "ExitPlanMode") chatpanel.AskPlan(id, input);
 				else chatpanel.AskPermission(id, tool, ChatSession.Summary(tool, input), input);
+			});
+			chat.ModeReported += m => Ui(() => { if(me == chat) { chatpanel.SetMode(m); chatmodegood = chatpanel.Mode; } });
+			chat.ModeResult += (m, err) => Ui(() =>
+			{
+				if(me != chat) return;
+				if(err == null) { chatmodegood = m; chatpanel.Note("режим: " + ChatPanel.ModeTitle(m)); return; }
+				chatpanel.Error("режим «" + ChatPanel.ModeTitle(m) + "» не включился: " + err);
+				chatpanel.SetMode(chatmodegood);
+				ChatMode = chatmodegood;
 			});
 			chat.Ready += x => Ui(() =>
 			{
@@ -156,6 +193,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 			});
 			chatpanel.Clear();
 			chatpanel.ClearOutFiles();
+			if(history != null) chatpanel.History(history);
+			else if(histerr != null) chatpanel.Note("история чата не загружена: " + histerr);
 			chatssh = ssh;
 			chathost = host;
 			ScanOut(false);     // что уже лежит в ~/out — не новое
@@ -165,6 +204,99 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatpanel.SetStatus("подключение…", true, false);
 			General.Interface.SelectDocker(chatdocker);
 			return null;
+		}
+
+		// Выбор режима в панели: «Без вопросов» — только после подтверждения; идущему сеансу — на ходу, иначе — со следующего запуска
+		private void ChatModeChanged(string mode, string prev)
+		{
+			if(mode == "bypassPermissions" &&
+			   General.ShowWarningMessage("ZT: режим «Без вопросов».\n\nClaude на машине будет без спроса править и удалять файлы, " +
+			                              "запускать любые команды и отправлять в git — от имени твоего пользователя. Вопросы Claude " +
+			                              "(варианты ответа) и план по-прежнему показываются.\n\nВключить?", MessageBoxButtons.YesNo) != DialogResult.Yes)
+			{
+				chatpanel.SetMode(prev);
+				return;
+			}
+			ChatMode = mode;
+			if(chat != null && chat.Running)
+			{
+				try { chat.SetMode(mode); }
+				catch(Exception ex) { chatpanel.Error(ex.Message); }
+			}
+			else chatpanel.Note("режим «" + ChatPanel.ModeTitle(mode) + "» — со следующего запуска чата");
+		}
+
+		// Ответ на план: выполнять — сначала режим выполнения, потом разрешение (иначе первые правки пришли бы ещё в режиме
+		// плана); доработать — отказ с замечанием, Claude продолжает планировать
+		private void PlanAnswered(string id, string choice, Dictionary<string, object> input, string feedback)
+		{
+			if(chat == null || !chat.Running) return;
+			try
+			{
+				if(choice == "keep")
+				{
+					chat.Answer(id, false, null, "Пользователь хочет доработать план" +
+						(feedback.Length > 0 ? ": " + feedback : ". Спроси, что изменить, или предложи варианты."));
+					return;
+				}
+				chatpanel.SetMode(choice);
+				chat.SetMode(choice);
+				chat.Answer(id, true, input, null);
+			}
+			catch(Exception ex) { chatpanel.Error(ex.Message); }
+		}
+
+		#region ================== Chat list
+
+		// ssh рабочей копии и адрес машины (как у сеанса чата); null — сервер не машина по SSH
+		private string ChatRemote(out List<string> ssh, out string host)
+		{
+			string bare;
+			ssh = null; host = null;
+			if(!ProjectMap.IsProjectDir(ProjectDir)) return "папка проекта не выбрана";
+			return RemoteOf(ProjectDir, out ssh, out host, out bare) ? null : "сервер рабочей копии — не ИИ-машина по SSH";
+		}
+
+		// Чаты этой рабочей копии на машине — по файлам сессий Claude Code, новые первыми
+		internal List<ChatInfo> LoadChatList()
+		{
+			List<string> ssh;
+			string host, why = ChatRemote(out ssh, out host);
+			if(why != null) throw new InvalidOperationException(why);
+			return ChatList.ParseList(Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "python3 -" }), ChatList.ListScript, 60000));
+		}
+
+		// Название чата — в ~/.zt/chat-names.json на машине (пустое — снова по первому запросу). null — сохранено
+		internal string RenameChat(string id, string name)
+		{
+			List<string> ssh;
+			string host, why = ChatRemote(out ssh, out host);
+			if(why != null) return why;
+			try { Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "python3 -" }), ChatList.RenameScript(id, name), 60000); return null; }
+			catch(Exception ex) { return "не сохранено: " + ex.Message.Split('\n')[0]; }
+		}
+
+		// «Чаты…»: список чатов на машине, выбранный — продолжить с историей
+		private void ChooseChat()
+		{
+			List<ChatInfo> list;
+			Cursor.Current = Cursors.WaitCursor;
+			try { list = LoadChatList(); }
+			catch(Exception ex) { chatpanel.Error("список чатов не получен: " + ex.Message.Split('\n')[0]); return; }
+			finally { Cursor.Current = Cursors.Default; }
+			if(list.Count == 0) { chatpanel.Note("чатов на машине ещё нет — «Новый чат»"); return; }
+			string current = chat != null && chat.Running && chat.SessionId != null ? chat.SessionId : ChatLastSession;
+			string id = ChatList.Choose(General.Interface, list, current, RenameChat);
+			if(id != null) StartChat(id);
+		}
+
+		#endregion
+
+		internal bool SelectChatModeForMcp(string mode)
+		{
+			if(!ChatPanel.Modes.Any(x => x[0] == mode)) return false;
+			Ui(() => chatpanel.SelectModeFromUi(mode));      // как выбор в списке; подтверждение «Без вопросов» — окном
+			return true;
 		}
 
 		private string Fail(string why)
@@ -221,7 +353,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 			       "C=$(command -v claude || ls -1t \"$HOME\"/.local/bin/claude \"$HOME\"/.claude/remote/ccd-cli/* 2>/dev/null | head -1)\n" +
 			       "[ -n \"$C\" ] || { echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"на машине не найден Claude Code\"}'; exit 1; }\n" +
 			       "exec \"$C\" -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages \\\n" +
-			       "  --permission-prompt-tool stdio --permission-mode acceptEdits --mcp-config \"$HOME/.zt/udb-mcp.json\" --strict-mcp-config \\\n" +
+			       // режим — аргументом от панели (--permission-mode, на ходу — set_permission_mode); «Без вопросов» включается
+			       // только после подтверждения в панели, но разрешён заранее, иначе на ходу его не включить
+			       "  --permission-prompt-tool stdio --allow-dangerously-skip-permissions --mcp-config \"$HOME/.zt/udb-mcp.json\" --strict-mcp-config \\\n" +
 			       "  --allowedTools \"" + string.Join(",", mcptools.ReadOnlyNames().Select(n => "mcp__udb__" + n)) + "\" \\\n" +
 			       "  --append-system-prompt \"" + prompt + "\" \"$@\"\n" +
 			       "ZTEOF\n" +
@@ -371,7 +505,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 		// Конфликт при «Получить» → свести силами Claude (ZT/workbench-plan.md §2.3, п. 4): слияние отменяется, локальный коммит
 		// уходит на сервер во временную ветку <ветка>-merge-<время> (у дизайнера — design-merge-…, её пропускает хук прав),
 		// Claude сливает её в свою рабочую копию и отправляет ветку; человек потом жмёт «Получить» — это перемотка вперёд
-		private void AskAiMerge(string dir, string branch, List<string> conflicts)
+		private void AskAiMerge(string dir, string branch, List<string> conflicts, bool mapconflicts)
 		{
 			string local = Git.Run(dir, "rev-parse", "--short", "HEAD").StdOut.Trim();
 			Git.Run(dir, "merge", "--abort");
@@ -389,7 +523,10 @@ namespace CodeImp.DoomBuilder.ZTProject
 			             "конфликты по смыслу, сохранив правки обеих сторон (TEXTMAP карт сливает драйвер merge=udmf); если правки " +
 			             "противоречат друг другу — спроси меня. Прогони проверки по правилам проекта. Закоммить слияние и отправь " + branch +
 			             " на сервер — на этот коммит и push я согласен. Потом удали временную ветку: git push origin --delete " + temp +
-			             ". Результат я заберу кнопкой «Получить».";
+			             ". Результат я заберу кнопкой «Получить»." +
+			             (mapconflicts ? "\n\nВ картах конфликтуют поля: драйвер merge=udmf оставляет в TEXTMAP значение нашей стороны " +
+			                             "(той ветки, в которую сливаешь) и печатает список конфликтов (элемент, поле, база / наше / их); " +
+			                             "нужное значение поправь прямо в TEXTMAP — номера элементов в списке как в файле результата." : "");
 			General.Interface.DisplayStatus(StatusType.Info, "ZT: правки во временной ветке " + temp + " — Claude сводит их в чате.");
 
 			if(chat == null || !chat.Running)
@@ -502,6 +639,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 			{
 				Cursor.Current = Cursors.WaitCursor;
 				string branch = CurrentBranch(dir);
+				string checks = ChecksNote(dir, changes);
+				if(checks != null) chatpanel.Note(checks);
 				Git.Run(dir, "add", "-A");
 				GitResult c = Git.CommitWithMessage(dir, "UDB: " + SummaryLine(changes) + "\n\n" + Summarize(changes) +
 					"\n\nОтправлено перед запросом в чат Claude.\n");

@@ -36,6 +36,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 		private struct RECT { public int Left, Top, Right, Bottom; }
 
 		private const uint BM_CLICK = 0x00F5;
+		private const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, VK_RETURN = 0x0D;
 		private const uint PW_RENDERFULLCONTENT = 2;
 
 		private static string ClassOf(IntPtr h) { StringBuilder sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
@@ -235,7 +236,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 		}
 
 		// Выделить строки списка (ListView или ListBox по порядку в окне)
-		public static string SelectRows(string window, int list, IList<int> rows)
+		// activate — ещё Enter в списке: как двойной щелчок по первой выделенной строке (ItemActivate)
+		public static string SelectRows(string window, int list, IList<int> rows, bool activate)
 		{
 			Form f = FindForm(window);
 			if(f == null) throw new InvalidOperationException("окно «" + window + "» не найдено");
@@ -248,7 +250,12 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				foreach(int r in rows) if(r >= 0 && r < lv.Items.Count) lv.Items[r].Selected = true;
 				if(rows.Count > 0 && rows[0] < lv.Items.Count) { lv.Items[rows[0]].Focused = true; lv.EnsureVisible(rows[0]); }
 				lv.Focus();
-				return "выделено строк: " + lv.SelectedIndices.Count;
+				if(activate && lv.SelectedIndices.Count > 0)
+				{
+					PostMessage(lv.Handle, WM_KEYDOWN, (IntPtr)VK_RETURN, IntPtr.Zero);
+					PostMessage(lv.Handle, WM_KEYUP, (IntPtr)VK_RETURN, IntPtr.Zero);
+				}
+				return "выделено строк: " + lv.SelectedIndices.Count + (activate ? ", Enter отправлен" : "");
 			}
 			ListBox lb = (ListBox)lists[list];
 			lb.ClearSelected();

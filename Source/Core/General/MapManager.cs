@@ -2105,6 +2105,16 @@ namespace CodeImp.DoomBuilder
 			return scriptschanged;
 		}
 
+		// ZT: скрипты карты пришли снаружи (карта из wad-src/, «Получить», перечитывание) — скомпилировать сейчас. Тест (F9) и
+		// сохранение перекомпилируют ACS, только если скрипты правили в самом UDB, иначе взяли бы запасной BEHAVIOR из файлов.
+		// true — без ошибок; ошибки — в списке редактора скриптов, как после обычной компиляции
+		internal bool ZTCompileScripts()
+		{
+			bool ok = CompileScriptLumps();
+			if(scriptwindow != null) scriptwindow.Editor.ShowErrors(errors, false);
+			return ok && errors.Count == 0;
+		}
+
 		// This compiles all lumps that require compiling and stores the results
 		// Returns true when our code worked properly (even when the compiler returned errors)
 		private bool CompileScriptLumps() 

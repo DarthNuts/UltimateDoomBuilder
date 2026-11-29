@@ -66,6 +66,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			CreateInterface();
 			InitBuild();
 			InitSrc();
+			InitProjectChecks();
 			InitMcp();
 			InitChat();
 		}
@@ -163,6 +164,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			WatchMap();
 			// src/ в ресурсы — после того, как UDB закончит открывать карту (перечитывание ресурсов внутри OnMapOpenEnd рано)
 			if(current != null) General.MainWindow.BeginInvoke((MethodInvoker)(() => EnsureSrcResource(true)));
+			if(current != null) General.MainWindow.BeginInvoke((MethodInvoker)CompileMapScripts);
 			if(current != null)
 				General.Interface.DisplayStatus(StatusType.Info, "ZT: карта " + current.MapName + " из " + current.ProjectDir + "\\" + current.MapFolder.Replace('/', '\\'));
 		}
@@ -258,6 +260,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				}
 
 				string summary = Summarize(changes);
+				if(!ChecksBeforeSend(dir, changes)) return;      // замечания в отправляемых файлах — предупреждение (§12)
 				Cursor.Current = Cursors.Default;
 				string comment = Dialogs.AskComment(General.Interface, "Ветка " + branch + ". Будет отправлено:\n" + summary);
 				if(comment == null) return;
@@ -394,18 +397,20 @@ namespace CodeImp.DoomBuilder.ZTProject
 				if(files.Count > 0)
 				{
 					Cursor.Current = Cursors.Default;
-					FileConflictAction act = FileConflicts.Ask(General.Interface, dir, files, maps.Count, CanAskAiMerge(dir));
+					ConflictAction act = FileConflicts.Ask(General.Interface, dir, files, maps.Count, CanAskAiMerge(dir));
 					Cursor.Current = Cursors.WaitCursor;
-					if(act == FileConflictAction.AskAi) { AskAiMerge(dir, branch, conflicts); return false; }
-					if(act == FileConflictAction.Cancel) cancelled = true;
+					if(act == ConflictAction.AskAi) { AskAiMerge(dir, branch, conflicts, maps.Count > 0); return false; }
+					if(act == ConflictAction.Cancel) cancelled = true;
 					else
 					{
 						why = FileConflicts.Apply(dir, files);
 						filesummary = FileConflicts.Summary(files);
 					}
 				}
+				bool askai = false;
 				bool ok = !cancelled && why == null &&
-				          (maps.Count > 0 ? ResolveMapConflicts(dir, maps, filesummary, out why, out cancelled) : CommitMerge(dir, filesummary, out why));
+				          (maps.Count > 0 ? ResolveMapConflicts(dir, maps, filesummary, out why, out cancelled, out askai) : CommitMerge(dir, filesummary, out why));
+				if(askai) { AskAiMerge(dir, branch, conflicts, true); return false; }
 				if(!ok)
 				{
 					Git.Run(dir, "merge", "--abort");
@@ -447,16 +452,19 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		// Конфликты карт при слиянии: окно выбора, запись выбора в TEXTMAP, коммит слияния. false — слияние надо отменить
 		// (cancelled — пользователь сам отменил, иначе причина — в why).
-		private bool ResolveMapConflicts(string dir, List<string> conflicts, string extrasummary, out string why, out bool cancelled)
+		private bool ResolveMapConflicts(string dir, List<string> conflicts, string extrasummary, out string why, out bool cancelled, out bool askai)
 		{
 			cancelled = false;
+			askai = false;
 			List<MapConflictFile> files = MapConflicts.Load(dir, conflicts, out why);
 			if(files == null) return false;
 
 			Cursor.Current = Cursors.Default;
 			Func<MapConflictFile, bool> canshow = f => current != null && General.Map != null &&
 				string.Equals(current.MapFolder + "TEXTMAP", f.Path, StringComparison.OrdinalIgnoreCase);
-			if(!MapConflicts.Ask(General.Interface, files, canshow)) { cancelled = true; return false; }
+			ConflictAction act = MapConflicts.Ask(General.Interface, files, canshow, CanAskAiMerge(dir));
+			if(act == ConflictAction.AskAi) { askai = true; return false; }
+			if(act == ConflictAction.Cancel) { cancelled = true; return false; }
 			Cursor.Current = Cursors.WaitCursor;
 
 			why = MapConflicts.Apply(dir, files);
@@ -497,6 +505,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				MapReload r = MapReload.Apply(pm.ReadLumps(), undodescription, force, out why);
 				if(r != null)
 				{
+					if(r.Lumps.Count > 0) CompileMapScripts();     // пришли SCRIPTS и прочие лампы — BEHAVIOR по ним, а не из файлов
 					if(!r.MapChanged && r.Lumps.Count == 0) return "Карта " + pm.MapName + " уже совпадает с файлами.";
 					return "Карта " + pm.MapName + " перечитана на месте: " + r.Describe() + "." + (r.MapChanged ? " Откатить — Ctrl+Z." : "");
 				}
@@ -516,6 +525,19 @@ namespace CodeImp.DoomBuilder.ZTProject
 			ClassicMode mode = General.Editing.Mode as ClassicMode;
 			if(classic && mode != null) mode.CenterOnCoordinates(new Vector2D(ox, oy), scale);
 			return "Карта " + pm.MapName + " открыта заново (на месте не вышло: " + why + "); история отмены начата заново.";
+		}
+
+		// ACS карты проекта, пришедший из файлов, — скомпилировать сразу: тест F9 и сохранение перекомпилируют скрипты, только если
+		// их правили в самом UDB, а запасной wad-src/<карта>/BEHAVIOR.lmp может отставать от SCRIPTS.acs (так было с брифингами)
+		private void CompileMapScripts()
+		{
+			if(current == null || General.Map == null) return;
+			try
+			{
+				if(!ZTMapTools.CompileScripts())
+					General.Interface.DisplayStatus(StatusType.Info, "ZT: ACS карты " + current.MapName + " — ошибки компиляции (редактор скриптов)");
+			}
+			catch(Exception ex) { General.WriteLogLine("ZT: ACS карты не скомпилирован: " + ex.Message); }
 		}
 
 		// Сохранить открытую карту проекта, если в ней есть правки (сохранение само раскладывает лампы в wad-src/)
