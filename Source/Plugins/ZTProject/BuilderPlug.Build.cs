@@ -103,6 +103,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 		{
 			public string Commit = "";
 			public List<string> Updated = new List<string>(), Same = new List<string>();
+			public List<string> Notes = new List<string>();     // «pk3: докачано N МБ из M»
 			public TimeSpan Time;
 		}
 
@@ -130,15 +131,14 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 				string part = local + ".part";
 				if(File.Exists(part)) File.Delete(part);
-				SetBuildStatus("качаю " + name + " (" + size / 1048576 + " МБ)…", false);
-				using(System.Threading.Timer progress = new System.Threading.Timer(_ =>
-				{
-					try { if(File.Exists(part)) SetBuildStatus("качаю " + name + ": " + new FileInfo(part).Length / 1048576 + " из " + size / 1048576 + " МБ…", false); }
-					catch(IOException) { }
-				}, null, 2000, 2000))
-				{
-					Exec(scp, ssh.Skip(1).Concat(new[] { "-q", host + ":" + remote, part }), null, 3600000);
-				}
+				// pk3 — докачка по записям архива (BuilderPlug.BuildDelta.cs), не вышло — целиком; WAD — целиком со сжатием -C
+				// (карты в нём — несжатый текст)
+				string note;
+				if(name.EndsWith(".pk3", StringComparison.OrdinalIgnoreCase) && File.Exists(local) &&
+				   TryDeltaPk3(ssh, scp, host, remote, local, part, sha, out note))
+					r.Notes.Add(note);
+				else
+					ScpWithProgress(ssh, scp, host, remote, part, name, size, name.EndsWith(".wad", StringComparison.OrdinalIgnoreCase));
 				if(Sha256(part) != sha) { File.Delete(part); throw new InvalidOperationException(name + ": хеш скачанного файла не совпал"); }
 				try
 				{
@@ -168,7 +168,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 			}
 			string text = "сборка " + r.Commit + " за " + (int)r.Time.TotalSeconds + " с: " +
 			              (r.Updated.Count > 0 ? "обновлены " + string.Join(", ", r.Updated) : "файлы уже свежие") +
-			              (r.Same.Count > 0 && r.Updated.Count > 0 ? "; без изменений " + string.Join(", ", r.Same) : "") + " (" + gz + ")";
+			              (r.Same.Count > 0 && r.Updated.Count > 0 ? "; без изменений " + string.Join(", ", r.Same) : "") +
+			              (r.Notes.Count > 0 ? "; " + string.Join("; ", r.Notes) : "") + " (" + gz + ")";
 			// Первая сборка у нового человека: ZeroTolerance.pk3 — в ресурсы игровой конфигурации (и движок, если не задан)
 			string cfgnote = EnsureGameConfig(gz, false);
 			if(cfgnote != null) text += "; " + cfgnote;

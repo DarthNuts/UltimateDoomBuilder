@@ -40,6 +40,7 @@
   <ItemGroup>
     <Compile Include="BuilderPlug.cs" />
     <Compile Include="BuilderPlug.Build.cs" />
+    <Compile Include="BuilderPlug.BuildDelta.cs" />
     <Compile Include="BuilderPlug.Chat.cs" />
     <Compile Include="BuilderPlug.Ci.cs" />
     <Compile Include="Chat\ChatList.cs" />
