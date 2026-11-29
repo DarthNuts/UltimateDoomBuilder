@@ -2,7 +2,8 @@
 
 Форк Ultimate Doom Builder под проект Zero Tolerance: https://github.com/DarthNuts/UltimateDoomBuilder
 (`upstream` — UltimateDoomBuilder/UltimateDoomBuilder). Планы — [workbench-plan.md](workbench-plan.md) (весь
-инструмент, этапы и решения) и [mcp-plan.md](mcp-plan.md) (MCP-сервер в UDB).
+инструмент, этапы и решения) и [mcp-plan.md](mcp-plan.md) (MCP-сервер в UDB). Развёртывание у дизайнера (ветка
+`design`: машина, ПК, UDB, приёмка) — [design-setup.md](design-setup.md).
 
 ## Ветки форка
 
