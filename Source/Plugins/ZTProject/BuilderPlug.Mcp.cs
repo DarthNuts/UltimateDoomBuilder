@@ -244,6 +244,10 @@ namespace CodeImp.DoomBuilder.ZTProject
 			ConfigurationInfo ci = General.GetConfigurationInfo(configfile);
 			MapOptions options = new MapOptions(cfg, pm.MapName, ci.Configuration.ReadSetting("longtexturenames", false));
 			options.ConfigFile = configfile;
+			// .dbs, скопированный с другой карты, не знает компилятора скриптов этой карты — без него UDB не компилирует ACS
+			// («Unable to find required script compiler configuration ("")»; так было у MAP02/MAP03): как окно параметров —
+			// компилятор игровой конфигурации. При сохранении карты он запишется в её .dbs
+			if(string.IsNullOrEmpty(options.ScriptCompiler)) options.ScriptCompiler = ci.DefaultScriptCompiler ?? "";
 			return options;
 		}
 
