@@ -43,6 +43,13 @@
   `chat_log` (с `question` — ждущий вопрос), `chat_out` (карточки `~/out`, скачать); `zt_ci_status` — итог сборки и
   проверок после push (`start` — запустить). `ui_click` нажимает и радиокнопки с галочками, кнопку — отложенно (если
   она открывает окно, вызов не ждёт его закрытия).
+- `chat_list` — чаты рабочей копии на машине (id, название, запросов, когда менялся); продолжить — `chat_start resume`;
+  `chat_rename` — своё название чата; `chat_attach kind=clipboard` — вставка из буфера, как Ctrl+V.
+- `chat_set_mode` — режим разрешений чата (как выбор в списке панели; «Без вопросов» — с окном подтверждения);
+  `chat_log` — ещё `mode` и `plan` (ждущий план), `chat_answer plan` — ответ на план (`acceptEdits` | `manual` | `auto` |
+  `keep` + `feedback`).
+- `zt_project_checks` (`changed_only`) — быстрые проверки проекта §12 плана; `ui_select_rows activate` — Enter в
+  списке, как двойной щелчок (переход к ошибке в редакторе скриптов).
 - Остались из плана: `split_sector`, `things_edit`, `save_map` с подтверждением, `run_udbscript`, `visual_screenshot`.
 
 ## 1. Что показал опыт
