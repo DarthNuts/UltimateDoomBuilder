@@ -45,6 +45,7 @@ namespace ZTMapMerge.Udmf
 		public UdmfMap Map;
 		public List<MergeConflict> Conflicts = new List<MergeConflict>();
 		public Dictionary<string, MergeStats> Stats = new Dictionary<string, MergeStats>();
+		public List<string> Warnings = new List<string>();   // не конфликты: что пересчитать после слияния (мягкие ссылки)
 	}
 
 	// Соответствие элементов одного типа между версиями A и B (UdmfMerger.Correspond)
@@ -59,7 +60,8 @@ namespace ZTMapMerge.Udmf
 	// вершины — по координатам; линии — по координатам концов; стороны — через свои линии; секторы — по большинству своих
 	// сторон; вещи — по содержимому, затем по типу и месту, по типу и id, по типу в порядке файла. Затем слияние по полям:
 	// поле, изменённое с одной стороны, берётся; изменённое по-разному — конфликт. Ссылки (v1/v2, sidefront/sideback,
-	// sector) сравниваются по сопоставленным элементам и в результате перенумеровываются.
+	// sector) сравниваются по сопоставленным элементам и в результате перенумеровываются. Так же — мягкие ссылки мода
+	// (номера линий в полях дверей, SoftRefTarget): их цель, удалённая с одной стороны, не возвращается.
 	public static class UdmfMerger
 	{
 		private const int B = 0, O = 1, T = 2;
@@ -116,7 +118,8 @@ namespace ZTMapMerge.Udmf
 					if(id.At[B] < 0 || id.At[T] < 0) continue;
 					c.AToB[id.At[B]] = id.At[T];
 					c.BToA[id.At[T]] = id.At[B];
-					c.Changed[id.At[B]] = !Same(Norm(s, B, id.At[B], st), Norm(s, T, id.At[T], st));
+					// мягкие ссылки — как есть: перечитывание на месте должно записать в поле номер из нового файла
+					c.Changed[id.At[B]] = !Same(Norm(s, B, id.At[B], st, false), Norm(s, T, id.At[T], st, false));
 				}
 				result[t] = c;
 			}
@@ -397,15 +400,27 @@ namespace ZTMapMerge.Udmf
 			return null;
 		}
 
+		// Мягкие ссылки — поля мода с номером элемента карты: user_ztdoor_aline / _bline у секторов клетки двери — номера
+		// стартовых линий половинок (src/zscript/ZTDoors.zs, пишет tools/doors/door_migrate.py; -1 — половинки B нет). Без
+		// перевода по смыслу слияние, переставившее линии, оставило бы в них номера чужих линий (так было с билдом
+		// дизайнера 29.11: сотни сломанных дверей). В отличие от жёстких ссылок цель, удалённая с одной стороны, не
+		// возвращается — на её месте могла остаться пустота: в поле -1 и предупреждение, разметку пересчитать.
+		private static string SoftRefTarget(string type, string key)
+		{
+			if(type == "sector" && (key == "user_ztdoor_aline" || key == "user_ztdoor_bline")) return "linedef";
+			return null;
+		}
+
 		private const char REF = '\u0001';
 
-		// Поля элемента версии v со ссылками, заменёнными на номера Ident (так их можно сравнивать между версиями)
-		private static List<KeyValuePair<string, string>> Norm(TypeState s, int v, int index, Dictionary<string, TypeState> st)
+		// Поля элемента версии v со ссылками, заменёнными на номера Ident (так их можно сравнивать между версиями);
+		// soft — и мягкие ссылки (слияние), без soft — мягкие как есть (Correspond для перечитывания карты на месте)
+		private static List<KeyValuePair<string, string>> Norm(TypeState s, int v, int index, Dictionary<string, TypeState> st, bool soft)
 		{
 			List<KeyValuePair<string, string>> r = new List<KeyValuePair<string, string>>();
 			foreach(UdmfField f in s.Blocks[v][index].Fields)
 			{
-				string target = RefTarget(s.Type, f.Key);
+				string target = RefTarget(s.Type, f.Key) ?? (soft ? SoftRefTarget(s.Type, f.Key) : null);
 				string value = f.Value;
 				int n;
 				if(target != null && int.TryParse(f.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 0)
@@ -448,7 +463,7 @@ namespace ZTMapMerge.Udmf
 			{
 				Ident id = s.Idents[i];
 				List<KeyValuePair<string, string>>[] f = new List<KeyValuePair<string, string>>[3];
-				for(int v = 0; v < 3; v++) f[v] = id.At[v] >= 0 ? Norm(s, v, id.At[v], st) : null;
+				for(int v = 0; v < 3; v++) f[v] = id.At[v] >= 0 ? Norm(s, v, id.At[v], st, true) : null;
 
 				if(f[B] == null)
 				{
@@ -502,7 +517,8 @@ namespace ZTMapMerge.Udmf
 		}
 
 		// Элемент, на который ссылается оставшийся элемент, не должен пропасть (например, у нас удалили вершину, а у них
-		// поправили линию на ней): такой элемент возвращается из версии, где он есть, и это записывается как конфликт
+		// поправили линию на ней): такой элемент возвращается из версии, где он есть, и это записывается как конфликт.
+		// Только жёсткие ссылки (RefTarget); цель мягкой не возвращается — см. SoftRefTarget
 		private static void ResurrectReferenced(Dictionary<string, TypeState> st, MergeResult result)
 		{
 			bool changed = true;
@@ -523,7 +539,7 @@ namespace ZTMapMerge.Udmf
 							if(ts.Result[tid] != null) continue;
 							Ident id = ts.Idents[tid];
 							int v = id.At[O] >= 0 ? O : (id.At[T] >= 0 ? T : B);
-							ts.Result[tid] = Norm(ts, v, id.At[v], st);
+							ts.Result[tid] = Norm(ts, v, id.At[v], st, true);
 							result.Conflicts.Add(new MergeConflict { Type = target, Index = tid, Note = "удалён с одной стороны, но на него ссылается " + s.Type + " — возвращён (" + Versions[v] + ")" });
 							changed = true;
 						}
@@ -579,7 +595,14 @@ namespace ZTMapMerge.Udmf
 				{
 					if(s.FinalIndex[id] < 0) continue;
 					UdmfBlock b = new UdmfBlock(t);
-					foreach(KeyValuePair<string, string> f in s.Result[id]) b.Fields.Add(new UdmfField(f.Key, Denorm(f.Value, t, f.Key, st)));
+					foreach(KeyValuePair<string, string> f in s.Result[id])
+					{
+						string value = Denorm(f.Value, t, f.Key, st);
+						if(value == "-1" && f.Value.Length > 0 && f.Value[0] == REF)
+							result.Warnings.Add(t + " " + s.FinalIndex[id].ToString(CultureInfo.InvariantCulture) + "." + f.Key +
+							                    ": линия удалена — разметку дверей пересчитать (tools/doors/door_migrate.py --apply)");
+						b.Fields.Add(new UdmfField(f.Key, value));
+					}
 					blocks[s.FinalIndex[id]] = b;
 					count++;
 				}
@@ -591,7 +614,7 @@ namespace ZTMapMerge.Udmf
 		private static string Denorm(string value, string type, string key, Dictionary<string, TypeState> st)
 		{
 			if(value == null || value.Length == 0 || value[0] != REF) return value;
-			TypeState ts = st[RefTarget(type, key)];
+			TypeState ts = st[RefTarget(type, key) ?? SoftRefTarget(type, key)];      // цели нет в результате — -1 (мягкая)
 			int fi = ts.FinalIndex[int.Parse(value.Substring(1), CultureInfo.InvariantCulture)];
 			return fi.ToString(CultureInfo.InvariantCulture);
 		}

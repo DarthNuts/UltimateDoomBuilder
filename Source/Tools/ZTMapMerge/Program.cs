@@ -66,6 +66,12 @@ namespace ZTMapMerge
 			Console.Error.WriteLine("ZTMapMerge: слияние карты за " + (int)(DateTime.Now - start).TotalMilliseconds + " мс");
 			foreach(KeyValuePair<string, MergeStats> s in r.Stats.Where(s => s.Value.Kept > 0 || s.Value.DeletedOurs + s.Value.DeletedTheirs > 0))
 				Console.Error.WriteLine("  " + s.Key + ": " + s.Value);
+			if(r.Warnings.Count > 0)
+			{
+				Console.Error.WriteLine("  ПРЕДУПРЕЖДЕНИЯ (" + r.Warnings.Count + "):");
+				foreach(string w in r.Warnings.Take(50)) Console.Error.WriteLine("    " + w);
+				if(r.Warnings.Count > 50) Console.Error.WriteLine("    … и ещё " + (r.Warnings.Count - 50));
+			}
 			if(r.Conflicts.Count == 0)
 			{
 				Console.Error.WriteLine("  конфликтов нет");
