@@ -92,6 +92,9 @@ $native = Join-Path $NativeFrom 'BuilderNative.dll'
 if (-not (Test-Path $native)) { throw "BuilderNative.dll not found in $NativeFrom" }
 Copy-Item $native $build -Force
 
+# ZT: первая настройка ПК дизайнера — ZT-Setup.cmd/.ps1 рядом с Builder.exe (ZT/design-setup.md)
+Copy-Item (Join-Path $root 'ZT\setup\ZT-Setup.*') $build -Force
+
 if ($NoZip) { Write-Host "Done: $build"; return }
 
 $rev = (& git -C $root rev-list --count HEAD).Trim()

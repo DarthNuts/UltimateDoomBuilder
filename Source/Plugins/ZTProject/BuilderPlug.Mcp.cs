@@ -212,6 +212,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 			ProjectMap pm = ProjectMap.Load(dir, mapname);
 			MapOptions options = ProjectOptions(pm, true);
+			if(options == null && WriteDefaultDbs(pm)) options = ProjectOptions(pm, false);
 			if(options == null) throw new InvalidOperationException("нет параметров карты (.dbs) — один раз откройте карту проекта в UDB вручную");
 			ConfigurationInfo ci = General.GetConfigurationInfo(options.ConfigFile);
 			if(SrcResourceOn) AddSrcTo(options, pm);

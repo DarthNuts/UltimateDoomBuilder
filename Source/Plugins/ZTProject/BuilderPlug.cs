@@ -69,10 +69,12 @@ namespace CodeImp.DoomBuilder.ZTProject
 			InitProjectChecks();
 			InitMcp();
 			InitChat();
+			InitSetup();
 		}
 
 		public override void Dispose()
 		{
+			DisposeSetup();
 			DisposeChat();
 			DisposeMcp();
 			DisposeSrc();
@@ -226,6 +228,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 				// Параметры уже есть (.dbs рядом с временным WAD или у той же карты другой рабочей копии) — сразу, с src/ в
 				// ресурсах; первый раз — окно параметров UDB (игровая конфигурация и ресурсы запомнятся в .dbs)
 				MapOptions options = ProjectOptions(pm, false);
+				// игровая конфигурация ZT настроена (у дизайнера — по папке игры) — параметры без окна
+				if(options == null && WriteDefaultDbs(pm)) options = ProjectOptions(pm, false);
 				if(options == null) General.OpenMapFile(pm.WadPath, null);
 				else
 				{

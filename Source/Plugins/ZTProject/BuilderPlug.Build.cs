@@ -169,6 +169,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 			string text = "сборка " + r.Commit + " за " + (int)r.Time.TotalSeconds + " с: " +
 			              (r.Updated.Count > 0 ? "обновлены " + string.Join(", ", r.Updated) : "файлы уже свежие") +
 			              (r.Same.Count > 0 && r.Updated.Count > 0 ? "; без изменений " + string.Join(", ", r.Same) : "") + " (" + gz + ")";
+			// Первая сборка у нового человека: ZeroTolerance.pk3 — в ресурсы игровой конфигурации (и движок, если не задан)
+			string cfgnote = EnsureGameConfig(gz, false);
+			if(cfgnote != null) text += "; " + cfgnote;
 			// Новые ресурсы — UDB перечитывает их (карта и история отмены остаются)
 			if(r.Updated.Count > 0 && General.Map != null && General.Editing.Mode != null && !General.Editing.Mode.Attributes.Volatile)
 			{

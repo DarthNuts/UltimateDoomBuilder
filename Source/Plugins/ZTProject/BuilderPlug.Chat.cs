@@ -40,8 +40,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			set { General.Settings.WritePluginSetting("chatsession", value); }
 		}
 
-		// Порт на машине для обратного туннеля к MCP-серверу UDB (у каждого пользователя машины — свой)
-		private int ChatRemotePort { get { return General.Settings.ReadPluginSetting("chatport", 47391); } }
+		// Порт на машине для обратного туннеля к MCP-серверу UDB. Порт на 127.0.0.1 машины общий для всех её пользователей,
+		// поэтому у каждого свой: настройка chatport или (0, по умолчанию) 47390 + uid − 1000 — dev (1001) 47391, design (1003) 47393;
+		// считает машина при подготовке сеанса (RemoteSetup) и возвращает строкой «ZTPORT <порт>»
+		private int ChatPortSetting { get { return General.Settings.ReadPluginSetting("chatport", 0); } }
+		private int chatremoteport = 47391;
 
 		// Команда на машине вместо chat.sh (для проверки — учебный «claude»); пусто — настоящий Claude Code
 		private string ChatCommand { get { return chatcommand ?? General.Settings.ReadPluginSetting("chatcommand", ""); } }
@@ -130,7 +133,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 			try
 			{
-				Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "bash -s" }), RemoteSetup(mcp.Token), 60000);
+				string setup = Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "bash -s" }), RemoteSetup(mcp.Token), 60000) ?? "";
+				System.Text.RegularExpressions.Match pm = System.Text.RegularExpressions.Regex.Match(setup, @"ZTPORT (\d+)");
+				chatremoteport = pm.Success ? int.Parse(pm.Groups[1].Value, CultureInfo.InvariantCulture) : (ChatPortSetting > 0 ? ChatPortSetting : 47391);
 			}
 			catch(Exception ex) { return Fail("не удалось подготовить машину: " + ex.Message.Split('\n')[0]); }
 
@@ -198,8 +203,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatssh = ssh;
 			chathost = host;
 			ScanOut(false);     // что уже лежит в ~/out — не новое
-			chatpanel.Note((resume != null ? "продолжение сессии " + resume : "новый чат") + " — " + host + ", MCP UDB через порт " + ChatRemotePort);
-			try { chat.Start(ssh, host, ChatRemotePort, mcp.Port, cmd); }
+			chatpanel.Note((resume != null ? "продолжение сессии " + resume : "новый чат") + " — " + host + ", MCP UDB через порт " + chatremoteport);
+			try { chat.Start(ssh, host, chatremoteport, mcp.Port, cmd); }
 			catch(Exception ex) { chat = null; return Fail("ssh не запустился: " + ex.Message); }
 			chatpanel.SetStatus("подключение…", true, false);
 			General.Interface.SelectDocker(chatdocker);
@@ -332,7 +337,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 					{
 						{ "udb", new Dictionary<string, object>
 							{
-								{ "type", "http" }, { "url", "http://127.0.0.1:" + ChatRemotePort + "/mcp" },
+								{ "type", "http" }, { "url", "http://127.0.0.1:${P}/mcp" },
 								{ "headers", new Dictionary<string, object> { { "Authorization", "Bearer " + token } } }
 							}
 						}
@@ -345,7 +350,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			                      "(картинки, отчёты, логи — не файлы проекта) клади в папку ~/out под простыми латинскими именами: в панели " +
 			                      "появится кнопка скачать и открыть. Отвечай по-русски.";
 			return "set -e\numask 077\nmkdir -p ~/.zt ~/out\n" +
-			       "cat > ~/.zt/udb-mcp.json <<'ZTEOF'\n" + mcpjson + "\nZTEOF\n" +
+			       // порт обратного туннеля — свой у каждого пользователя машины (см. ChatPortSetting)
+			       "P=" + (ChatPortSetting > 0 ? ChatPortSetting.ToString(CultureInfo.InvariantCulture) : "") + "\n" +
+			       "[ -n \"$P\" ] || P=$((47390 + $(id -u) - 1000))\n" +
+			       "{ [ \"$P\" -ge 1024 ] && [ \"$P\" -le 65535 ]; } || P=47391\n" +
+			       "cat > ~/.zt/udb-mcp.json <<ZTEOF\n" + mcpjson + "\nZTEOF\n" +
 			       "cat > ~/.zt/chat.sh <<'ZTEOF'\n" +
 			       "#!/usr/bin/env bash\n" +
 			       "# ZT: чат UDB — немодифицированный Claude Code пользователя в его рабочей копии (файл пишет плагин ZTProject)\n" +
@@ -369,7 +378,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 			       "if not pr.get('hasTrustDialogAccepted'):\n" +
 			       "    pr['hasTrustDialogAccepted'] = True\n" +
 			       "    json.dump(d, open(p, 'w'), indent=2)\n" +
-			       "ZTEOF\n";
+			       "ZTEOF\n" +
+			       "echo \"ZTPORT $P\"\n";
 		}
 
 		#endregion

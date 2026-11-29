@@ -48,6 +48,7 @@
     <Compile Include="BuilderPlug.Check.cs" />
     <Compile Include="BuilderPlug.Mcp.cs" />
     <Compile Include="BuilderPlug.ProjectChecks.cs" />
+    <Compile Include="BuilderPlug.Setup.cs" />
     <Compile Include="BuilderPlug.Src.cs" />
     <Compile Include="BuilderPlug.Test.cs" />
     <Compile Include="BuilderPlug.Watch.cs" />
