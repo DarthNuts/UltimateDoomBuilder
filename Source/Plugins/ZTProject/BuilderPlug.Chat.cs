@@ -60,6 +60,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			}
 			set { General.Settings.WritePluginSetting("chatmode", value); }
 		}
+		// Модель и уровень размышлений, выбранные в панели (пусто — по умолчанию подписки): ключи --model / --effort при запуске
+		private string ChatModel { get { return General.Settings.ReadPluginSetting("chatmodel", ""); } set { General.Settings.WritePluginSetting("chatmodel", value); } }
+		private string ChatEffort { get { return General.Settings.ReadPluginSetting("chateffort", ""); } set { General.Settings.WritePluginSetting("chateffort", value); } }
+		private string chatmodelgood = "";            // модель, которую сеанс точно принял (откат при отказе)
+		private bool effortrestart;                     // уровень размышлений сменили во время хода — перезапуск после него
 		private string chatmodegood = "acceptEdits";    // режим, который сеанс точно принял (откат при отказе)
 
 		#endregion
@@ -85,6 +90,10 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatpanel.PermissionAnswered += (id, allow, input) => { if(chat != null && chat.Running) chat.Answer(id, allow, input, null); };
 			chatpanel.SetMode(ChatMode);
 			chatpanel.ModeChanged += ChatModeChanged;
+			chatpanel.SetModelQuiet(ChatModel);
+			chatpanel.SetEffortQuiet(ChatEffort);
+			chatpanel.ModelChanged += ChatModelChanged;
+			chatpanel.EffortChanged += ChatEffortChanged;
 			chatpanel.PlanAnswered += PlanAnswered;
 			menu.DropDownItems.Insert(0, new ToolStripMenuItem("Чат с Claude", null, (s, e) => ShowChat()));
 			menu.DropDownItems.Insert(1, new ToolStripSeparator());
@@ -152,6 +161,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			if(resume != null) cmd += " --resume " + resume;
 			cmd += " --permission-mode " + chatpanel.Mode;
 			chatmodegood = chatpanel.Mode;
+			// модель и уровень размышлений (значения — псевдонимы или имена моделей из списка Claude Code, без пробелов)
+			if(chatpanel.Model.Length > 0) cmd += " --model " + chatpanel.Model;
+			if(chatpanel.Effort.Length > 0) cmd += " --effort " + chatpanel.Effort;
+			chatmodelgood = chatpanel.Model;
+			effortrestart = false;
 			chat = new ChatSession();
 			ChatSession me = chat;
 			chat.SessionStarted += id => Ui(() => { if(me != chat) return; ChatLastSession = id; chatpanel.SetStatus("сессия " + id, true, chat.Busy); });
@@ -175,6 +189,22 @@ namespace CodeImp.DoomBuilder.ZTProject
 				chatpanel.SetMode(chatmodegood);
 				ChatMode = chatmodegood;
 			});
+			chat.ModelsReported += list => Ui(() => { if(me == chat) chatpanel.SetModels(list); });
+			chat.ModelReported += m => Ui(() =>
+			{
+				if(me != chat) return;
+				if(m != chatpanel.ReportedModel) chatpanel.Note("модель: " + m + (chatpanel.Effort.Length > 0 ? ", размышления: " + ChatPanel.EffortTitle(chatpanel.Effort) : ""));
+				chatpanel.ReportModel(m);
+			});
+			chat.ModelResult += (m, err) => Ui(() =>
+			{
+				if(me != chat) return;
+				string mm = m == "default" ? "" : m;
+				if(err == null) { chatmodelgood = mm; chatpanel.Note("модель: " + chatpanel.ModelTitle(mm) + " — со следующего ответа"); return; }
+				chatpanel.Error("модель «" + chatpanel.ModelTitle(mm) + "» не включилась: " + err);
+				chatpanel.SetModelQuiet(chatmodelgood);
+				ChatModel = chatmodelgood;
+			});
 			chat.Ready += x => Ui(() =>
 			{
 				// запрос мог уйти сразу после запуска («Попросить ИИ свести») — тогда Claude уже думает
@@ -187,6 +217,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				chatpanel.TurnEnd(seconds > 0 ? string.Format(CultureInfo.InvariantCulture, "— ход завершён за {0:0} с", seconds) : "— ход завершён");
 				chatpanel.SetStatus("сессия " + chat.SessionId, true, false);
 				ScanOut(true);
+				if(effortrestart) RestartForEffort();
 			});
 			chat.Info += t => Ui(() => { if(me == chat) chatpanel.Note(t); });
 			chat.Exited += code => Ui(() =>
@@ -229,6 +260,36 @@ namespace CodeImp.DoomBuilder.ZTProject
 				catch(Exception ex) { chatpanel.Error(ex.Message); }
 			}
 			else chatpanel.Note("режим «" + ChatPanel.ModeTitle(mode) + "» — со следующего запуска чата");
+		}
+
+		// Выбор модели: идущему сеансу — на ходу (set_model, со следующего ответа), иначе — со следующего запуска
+		private void ChatModelChanged(string model, string prev)
+		{
+			ChatModel = model;
+			if(chat != null && chat.Running)
+			{
+				try { chat.SetModel(model.Length > 0 ? model : "default"); }
+				catch(Exception ex) { chatpanel.Error(ex.Message); }
+			}
+			else chatpanel.Note("модель «" + chatpanel.ModelTitle(model) + "» — со следующего запуска чата");
+		}
+
+		// Выбор уровня размышлений: на ходу Claude Code его не меняет (set_effort нет) — сеанс перезапускается с той же
+		// историей (--resume) и новым --effort; во время хода — после него
+		private void ChatEffortChanged(string effort, string prev)
+		{
+			ChatEffort = effort;
+			if(chat == null || !chat.Running) { chatpanel.Note("размышления «" + ChatPanel.EffortTitle(effort) + "» — со следующего запуска чата"); return; }
+			if(chat.Busy) { effortrestart = true; chatpanel.Note("размышления «" + ChatPanel.EffortTitle(effort) + "» — после этого ответа (сеанс перезапустится с той же историей)"); return; }
+			RestartForEffort();
+		}
+
+		private void RestartForEffort()
+		{
+			effortrestart = false;
+			string sid = chat != null ? chat.SessionId : null;
+			string why = StartChat(sid);
+			if(why == null) chatpanel.Note("размышления: " + ChatPanel.EffortTitle(chatpanel.Effort) + (sid != null ? " — сеанс перезапущен с той же историей" : ""));
 		}
 
 		// Ответ на план: выполнять — сначала режим выполнения, потом разрешение (иначе первые правки пришли бы ещё в режиме
@@ -296,6 +357,14 @@ namespace CodeImp.DoomBuilder.ZTProject
 		}
 
 		#endregion
+
+		internal string SelectChatModelForMcp(string model, string effort)
+		{
+			// инструменты MCP и так идут в потоке интерфейса (McpServer.OnUi) — выбор сразу, ошибка возвращается
+			if(model != null && !chatpanel.SelectModelFromUi(model)) return "нет модели «" + model + "» в списке";
+			if(effort != null && !chatpanel.SelectEffortFromUi(effort)) return "нет уровня «" + effort + "»";
+			return null;
+		}
 
 		internal bool SelectChatModeForMcp(string mode)
 		{

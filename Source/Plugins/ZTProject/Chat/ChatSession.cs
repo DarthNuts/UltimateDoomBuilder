@@ -33,6 +33,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		public event Action<int> Exited;                                      // процесс завершился (код)
 		public event Action<string> ModeReported;                             // режим разрешений из system init (каждый ход)
 		public event Action<string, string> ModeResult;                       // режим, ошибка (null — включён)
+		public event Action<List<Dictionary<string, object>>> ModelsReported; // модели подписки из ответа на initialize
+		public event Action<string> ModelReported;                            // модель хода из system init (полное имя)
+		public event Action<string, string> ModelResult;                      // модель, ошибка (null — включена)
 
 		#endregion
 
@@ -44,6 +47,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		private int nextid;
 		private volatile bool streamedtext;    // в этом ходе текст уже шёл кусками — целое сообщение не дублировать
 		private readonly Dictionary<string, string> pendingmode = new Dictionary<string, string>();   // id запроса -> режим
+		private readonly Dictionary<string, string> pendingmodel = new Dictionary<string, string>();  // id запроса -> модель
+		private const string INIT_ID = "udb-init";
 
 		#endregion
 
@@ -75,7 +80,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			proc.Exited += (s, e) => { Busy = false; Raise(Exited, SafeExitCode()); };
 			new Thread(ReadOut) { IsBackground = true, Name = "ZT chat out" }.Start();
 			new Thread(ReadErr) { IsBackground = true, Name = "ZT chat err" }.Start();
-			Control("initialize", null);
+			Control("initialize", null, INIT_ID);
 		}
 
 		private int SafeExitCode() { try { return proc.ExitCode; } catch(Exception) { return -1; } }
@@ -148,6 +153,16 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			Control("set_permission_mode", new Dictionary<string, object> { { "mode", mode } }, id);
 		}
 
+		// Модель на ходу (как список моделей в Claude Desktop): псевдоним (default, opus, fable, sonnet, haiku) или полное имя.
+		// Итог — ModelResult (control_response set_model). Уровень размышлений так не меняется (set_effort CLI не знает) —
+		// его плагин передаёт ключом --effort при запуске сеанса
+		public void SetModel(string model)
+		{
+			string id = NewId();
+			lock(pendingmodel) pendingmodel[id] = model;
+			Control("set_model", new Dictionary<string, object> { { "model", model } }, id);
+		}
+
 		// Остановить текущий ход (как Esc в терминале): сеанс остаётся, историю можно продолжать
 		public void Interrupt() { Control("interrupt", null); }
 
@@ -214,6 +229,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 						// режим разрешений — каждый ход: Claude мог сменить его сам (EnterPlanMode) или после принятого плана
 						string pm = S(m, "permissionMode");
 						if(!string.IsNullOrEmpty(pm)) Raise(ModeReported, pm);
+						string model = S(m, "model");
+						if(!string.IsNullOrEmpty(model)) Raise(ModelReported, model);
 						if(!first) break;
 						Raise(SessionStarted, SessionId);
 						foreach(Dictionary<string, object> srv in L(m, "mcp_servers").OfType<Dictionary<string, object>>())
@@ -237,6 +254,24 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 					{
 						Raise(ModeResult, mode, S(resp, "subtype") == "error" ? (S(resp, "error") ?? "ошибка") : null);
 						break;
+					}
+					string model = null;
+					bool ismodel;
+					lock(pendingmodel)
+					{
+						ismodel = rid != null && pendingmodel.TryGetValue(rid, out model);
+						if(ismodel) pendingmodel.Remove(rid);
+					}
+					if(ismodel)
+					{
+						Raise(ModelResult, model, S(resp, "subtype") == "error" ? (S(resp, "error") ?? "ошибка") : null);
+						break;
+					}
+					// ответ на initialize — модели подписки (название, полное имя, уровни размышлений)
+					if(rid == INIT_ID)
+					{
+						List<Dictionary<string, object>> models = L(D(resp, "response"), "models").OfType<Dictionary<string, object>>().ToList();
+						if(models.Count > 0) Raise(ModelsReported, models);
 					}
 					if(!ready) { ready = true; Raise(Ready, ""); }
 					break;

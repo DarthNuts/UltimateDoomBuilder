@@ -225,7 +225,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 					{ "running", s != null && s.Running }, { "busy", s != null && s.Busy }, { "session", s != null ? s.SessionId : null },
 					{ "permission_pending", plug.ChatPanelForMcp.PermissionPending },
 					{ "question", plug.ChatPanelForMcp.QuestionPending ? plug.ChatPanelForMcp.PendingQuestions : null },
-					{ "plan", plug.ChatPanelForMcp.PendingPlan }, { "mode", plug.ChatPanelForMcp.Mode },
+					{ "plan", plug.ChatPanelForMcp.PendingPlan }, { "mode", plug.ChatPanelForMcp.Mode }, { "model", plug.ChatPanelForMcp.Model }, { "effort", plug.ChatPanelForMcp.Effort },
+					{ "reported_model", plug.ChatPanelForMcp.ReportedModel },
 					{ "text", t.Length > n ? t.Substring(t.Length - n) : t }
 				});
 			});
@@ -253,6 +254,16 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			    "окном — ui_windows / ui_click). Идущему сеансу режим меняется на ходу; итог — в chat_log (mode, «режим: …»).",
 			    Schema("mode!", "string", "auto | manual | acceptEdits | plan | bypassPermissions"), true, a =>
 				plug.SelectChatModeForMcp(Str(a, "mode")) ? ToolResult.Text("выбран в панели; итог — chat_log") : ToolResult.Error("неизвестный режим"));
+
+			Add("chat_set_model", "Чат Claude в UDB: выбрать модель и/или уровень размышлений в списках панели, как пользователь. model — " +
+			    "default | opus | fable | sonnet | haiku (или значение из списка моделей подписки), effort — default | low | medium | high | " +
+			    "xhigh | max. Модель идущему сеансу меняется на ходу (set_model), размышления — перезапуском сеанса с той же историей " +
+			    "(во время хода — после него). Итог — chat_log (model, effort, reported_model).",
+			    Schema("model", "string", "модель", "effort", "string", "уровень размышлений"), true, a =>
+			{
+				string err = plug.SelectChatModelForMcp(Str(a, "model"), Str(a, "effort"));
+				return err == null ? ToolResult.Text("выбрано в панели; итог — chat_log") : ToolResult.Error(err);
+			});
 
 			Add("zt_test_map", "Плагин ZT: тест открытой карты в игре — GZDoom в порядке ZeroTolerance.bat, src/ вместо собранного pk3, " +
 			    "карта из UDB со скомпилированными скриптами. Игра открывается на экране пользователя. В ответе — лог GZDoom.",

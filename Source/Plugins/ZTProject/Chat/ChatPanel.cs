@@ -45,6 +45,11 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		private readonly ToolTip modetip = new ToolTip();
 		private string mode = "acceptEdits";
 		private bool modequiet;                                              // смена режима из кода — без события
+		private readonly ComboBox modelbox, effortbox;                       // модель и уровень размышлений Claude Code
+		private readonly ToolTip modeltip = new ToolTip();
+		private List<string[]> models = DefaultModels.ToList();              // значение, название, пояснение
+		private string model = "", effort = "", reportedmodel;
+		private bool optquiet;                                               // выбор модели/размышлений из кода — без события
 		private readonly Panel planbar;                                      // готовый план (ExitPlanMode): выполнять или доработать
 		private readonly TextBox plantext;
 		private string planid;
@@ -60,6 +65,40 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			new[] { "bypassPermissions", "Без вопросов", "Всё без вопросов: правки, команды, git — осторожно" }
 		};
 
+		// Модели (--model, на ходу — set_model): значение, название, пояснение. «» — по умолчанию подписки. Список заменяется
+		// моделями подписки из ответа Claude Code на initialize (SetModels)
+		internal static readonly string[][] DefaultModels =
+		{
+			new[] { "", "по умолчанию", "Модель подписки по умолчанию" },
+			new[] { "opus", "Opus 5.5", "Для сложной работы и повседневных задач" },
+			new[] { "fable", "Fable 5.2", "Для самых трудных задач" },
+			new[] { "sonnet", "Sonnet 5.5", "Экономнее, для простых задач" },
+			new[] { "haiku", "Haiku 5.5", "Быстрее всех, для коротких ответов" }
+		};
+
+		// Уровни размышлений (--effort при запуске сеанса): значение, название, пояснение
+		internal static readonly string[][] Efforts =
+		{
+			new[] { "", "по умолчанию", "Уровень модели по умолчанию" },
+			new[] { "low", "Low", "Быстрее и экономнее, для простого" },
+			new[] { "medium", "Medium", "Обычный" },
+			new[] { "high", "High", "Тщательнее" },
+			new[] { "xhigh", "Extra", "Ещё тщательнее, расходует лимит быстрее" },
+			new[] { "max", "Max", "Самый тщательный, в разы больше расхода лимита" }
+		};
+
+		public static string EffortTitle(string e)
+		{
+			string[] x = Efforts.FirstOrDefault(r => r[0] == e);
+			return x != null ? x[1] : e;
+		}
+
+		public string ModelTitle(string m)
+		{
+			string[] x = models.FirstOrDefault(r => r[0] == m);
+			return x != null ? x[1] : m;
+		}
+
 		public static string ModeTitle(string m)
 		{
 			string[] x = Modes.FirstOrDefault(r => r[0] == m);
@@ -67,6 +106,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		}
 
 		public event Action<string, string> ModeChanged;                    // новый режим, прежний (выбор в списке)
+		public event Action<string, string> ModelChanged, EffortChanged;    // новое значение, прежнее (выбор в списке)
 		public event Action<string, string, Dictionary<string, object>, string> PlanAnswered;    // id, режим выполнения или "keep", ввод, замечание
 		public event Action<string> SendRequested;
 		public event Action StopRequested, NewChatRequested, ResumeRequested, AttachRequested, GetRequested, ChatsRequested;
@@ -161,7 +201,34 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 				mode = Modes[modebox.SelectedIndex][0];
 				if(!modequiet && mode != prev && ModeChanged != null) ModeChanged(mode, prev);
 			};
-			opts.Controls.AddRange(new Control[] { modelabel, modebox, attach, mapimage, screenshot, projectfile, sendfirst });
+			// Модель и уровень размышлений — как в Claude Desktop; модель меняется на ходу, размышления — перезапуском сеанса
+			// с той же историей (BuilderPlug.Chat)
+			Label modellabel = new Label { Text = "Модель:", AutoSize = true, Padding = new Padding(0, 7, 0, 0) };
+			modelbox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+			Label effortlabel = new Label { Text = "Размышления:", AutoSize = true, Padding = new Padding(0, 7, 0, 0) };
+			effortbox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+			foreach(string[] e in Efforts) effortbox.Items.Add(e[1]);
+			effortbox.SelectedIndex = 0;
+			FillModels();
+			modelbox.SelectedIndexChanged += (s, e) =>
+			{
+				if(modelbox.SelectedIndex < 0 || modelbox.SelectedIndex >= models.Count) return;
+				string prev = model;
+				model = models[modelbox.SelectedIndex][0];
+				UpdateModelTip();
+				if(!optquiet && model != prev && ModelChanged != null) ModelChanged(model, prev);
+			};
+			effortbox.SelectedIndexChanged += (s, e) =>
+			{
+				if(effortbox.SelectedIndex < 0) return;
+				string prev = effort;
+				effort = Efforts[effortbox.SelectedIndex][0];
+				modeltip.SetToolTip(effortbox, Efforts[effortbox.SelectedIndex][2]);
+				if(!optquiet && effort != prev && EffortChanged != null) EffortChanged(effort, prev);
+			};
+			// подпись и список — одним блоком: в узком докере переносятся вместе
+			opts.Controls.AddRange(new Control[] { Pair(modelabel, modebox), Pair(modellabel, modelbox), Pair(effortlabel, effortbox),
+			                                       attach, mapimage, screenshot, projectfile, sendfirst });
 			ToolTip tips = new ToolTip();
 			tips.SetToolTip(attach, "Номера выделенных элементов карты — в поле запроса");
 			tips.SetToolTip(mapimage, "Схема видимой области карты (выделенное подсвечено) — картинкой в сообщение");
@@ -317,6 +384,107 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			modebox.SelectedIndex = i;
 			modequiet = false;
 		}
+
+		#region ================== Model and effort
+
+		private static Control Pair(Control label, Control box)
+		{
+			FlowLayoutPanel p = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0) };
+			p.Controls.Add(label);
+			p.Controls.Add(box);
+			return p;
+		}
+
+		public string Model { get { return model; } }
+		public string Effort { get { return effort; } }
+		public string ReportedModel { get { return reportedmodel; } }
+
+		private void FillModels()
+		{
+			optquiet = true;
+			modelbox.Items.Clear();
+			foreach(string[] m in models) modelbox.Items.Add(m[1]);
+			int i = models.FindIndex(x => x[0] == model);
+			if(i < 0) { models.Add(new[] { model, model, "" }); modelbox.Items.Add(model); i = models.Count - 1; }
+			modelbox.SelectedIndex = i;
+			optquiet = false;
+			UpdateModelTip();
+		}
+
+		private void UpdateModelTip()
+		{
+			int i = modelbox.SelectedIndex;
+			string d = i >= 0 && i < models.Count ? models[i][2] : "";
+			modeltip.SetToolTip(modelbox, d + (reportedmodel != null ? (d.Length > 0 ? "\n" : "") + "Сейчас отвечает: " + reportedmodel : ""));
+		}
+
+		// Модели подписки из ответа Claude Code на initialize: псевдонимы (default, opus, fable, sonnet, haiku) — в список;
+		// полные имена (старые модели) — только если такая выбрана
+		public void SetModels(List<Dictionary<string, object>> list)
+		{
+			List<string[]> r = new List<string[]>();
+			foreach(Dictionary<string, object> m in list)
+			{
+				object v, n, d;
+				string value = m.TryGetValue("value", out v) ? v as string : null;
+				if(string.IsNullOrEmpty(value) || value.StartsWith("claude-", StringComparison.Ordinal)) continue;
+				string name = m.TryGetValue("displayName", out n) ? n as string ?? value : value;
+				string desc = m.TryGetValue("description", out d) ? d as string ?? "" : "";
+				if(value == "default")
+				{
+					// «Sonnet 5.5 · Efficient for routine tasks» -> «по умолчанию (Sonnet 5.5)»
+					string res = desc.Split('·')[0].Trim();
+					r.Add(new[] { "", "по умолчанию" + (res.Length > 0 ? " (" + res + ")" : ""), "Модель подписки по умолчанию: " + desc });
+				}
+				else r.Add(new[] { value, name, desc });
+			}
+			if(r.Count == 0) return;
+			models = r;
+			FillModels();
+		}
+
+		// Модель, которой Claude Code отвечает сейчас (system init каждого хода) — в подсказку списка
+		public void ReportModel(string m)
+		{
+			reportedmodel = m;
+			UpdateModelTip();
+		}
+
+		// Показать модель или размышления без события (настройка при запуске UDB, откат после отказа)
+		public void SetModelQuiet(string m)
+		{
+			model = m ?? "";
+			FillModels();
+		}
+
+		public void SetEffortQuiet(string e)
+		{
+			int i = Array.FindIndex(Efforts, x => x[0] == (e ?? ""));
+			if(i < 0) i = 0;
+			effort = Efforts[i][0];
+			optquiet = true;
+			effortbox.SelectedIndex = i;
+			optquiet = false;
+		}
+
+		// Выбрать как пользователь (с событием) — для MCP chat_set_model
+		public bool SelectModelFromUi(string m)
+		{
+			int i = models.FindIndex(x => x[0] == (m == "default" ? "" : m ?? ""));
+			if(i < 0) return false;
+			modelbox.SelectedIndex = i;
+			return true;
+		}
+
+		public bool SelectEffortFromUi(string e)
+		{
+			int i = Array.FindIndex(Efforts, x => x[0] == (e == "default" ? "" : e ?? ""));
+			if(i < 0) return false;
+			effortbox.SelectedIndex = i;
+			return true;
+		}
+
+		#endregion
 
 		// Выбрать режим как пользователь (с событием и подтверждением «Без вопросов») — для MCP chat_set_mode
 		public bool SelectModeFromUi(string m)
