@@ -25,6 +25,11 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 		private readonly FlowLayoutPanel atts;                               // ожидающие отправки картинки (клик — убрать)
 		private readonly List<KeyValuePair<string, byte[]>> images = new List<KeyValuePair<string, byte[]>>();
 		private readonly FlowLayoutPanel files;                              // файлы от Claude из ~/out (клик — скачать и открыть)
+		private readonly Button clearfiles;                                  // первая кнопка полосы files — убрать карточки
+		private readonly ToolTip cardtips = new ToolTip();                   // полное имя файла на карточке
+		private const int MAXSTRIP = 108;                                    // полоса карточек или вложений — не выше ~3 рядов
+		private const int MAXCARDS = 40;                                     // карточек ~/out — не больше (старые убираются)
+		private const int MINLOG = 80;                                       // ленте чата — не меньше
 		private readonly Label status;
 		private readonly Panel permbar;
 		private readonly Label permtext;
@@ -162,8 +167,14 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			tips.SetToolTip(mapimage, "Схема видимой области карты (выделенное подсвечено) — картинкой в сообщение");
 			tips.SetToolTip(screenshot, "Картинка окна UDB — в сообщение");
 			tips.SetToolTip(projectfile, "Путь файла проекта — в поле запроса (Claude прочитает его в своей рабочей копии)");
-			atts = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(2), WrapContents = true, Visible = false };
-			files = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(2), WrapContents = true, Visible = false, BackColor = Color.FromArgb(232, 242, 255) };
+			// Полосы вложений и карточек ~/out — с ограниченной высотой и своей прокруткой (FitStrips): без ограничения десятки
+			// карточек (снимки zt_shots) вытесняли ленту чата и перекрывали верхние кнопки
+			atts = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoScroll = true, Padding = new Padding(2), WrapContents = true, Visible = false, Height = 34 };
+			files = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoScroll = true, Padding = new Padding(2), WrapContents = true, Visible = false, Height = 34, BackColor = Color.FromArgb(232, 242, 255) };
+			clearfiles = new Button { Text = "✕ убрать", AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = SystemColors.GrayText };
+			clearfiles.Click += (s, e) => ClearOutFiles();
+			tips.SetToolTip(clearfiles, "Убрать карточки (файлы остаются в ~/out на машине, новые появятся снова)");
+			files.Controls.Add(clearfiles);
 			Panel bottom = new Panel { Dock = DockStyle.Bottom, Height = 70, Padding = new Padding(2) };
 			input = new PasteTextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true, AllowDrop = true };
 			// Картинка из буфера обмена (Ctrl+V, Shift+Insert, «Вставить») и перетаскивание файлов-картинок — вложением
@@ -184,6 +195,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			Controls.Add(opts);
 			Controls.Add(status);
 			Controls.Add(top);
+			foreach(Control c in new Control[] { top, opts, permbar, askbar, planbar }) { c.VisibleChanged += (s, e) => FitStrips(); c.SizeChanged += (s, e) => FitStrips(); }
 
 			send.Click += (s, e) => DoSend();
 			input.KeyDown += (s, e) =>
@@ -552,9 +564,10 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			KeyValuePair<string, byte[]> item = new KeyValuePair<string, byte[]>(label, png);
 			images.Add(item);
 			Button b = new Button { Text = "🖼 " + label + " ✕", AutoSize = true, FlatStyle = FlatStyle.Flat };
-			b.Click += (s, e) => { images.Remove(item); atts.Controls.Remove(b); b.Dispose(); atts.Visible = images.Count > 0; };
+			b.Click += (s, e) => { images.Remove(item); atts.Controls.Remove(b); b.Dispose(); atts.Visible = images.Count > 0; FitStrips(); };
 			atts.Controls.Add(b);
 			atts.Visible = true;
+			FitStrips();
 		}
 
 		public int ImageCount { get { return images.Count; } }
@@ -569,30 +582,83 @@ namespace CodeImp.DoomBuilder.ZTProject.Chat
 			foreach(Control c in atts.Controls) c.Dispose();
 			atts.Controls.Clear();
 			atts.Visible = false;
+			FitStrips();
 			return result;
 		}
 
-		// Карточка файла из ~/out: имя и размер; повторное появление (файл перезаписан) — та же карточка вперёд
+		// Карточка файла из ~/out: имя и размер; новые и перезаписанные — первыми (после «✕ убрать»), сверх MAXCARDS старые
+		// убираются (файлы остаются на машине)
 		public void AddOutFile(string name, long size)
 		{
 			string text = "📄 " + name + " (" + FormatSize(size) + ")";
-			foreach(Control c in files.Controls)
-				if(c.Tag as string == name) { c.Text = text; files.Controls.SetChildIndex(c, 0); files.Visible = true; return; }
-			Button b = new Button { Text = text, Tag = name, AutoSize = true, FlatStyle = FlatStyle.Flat };
-			b.Click += (s, e) => { if(OutFileClicked != null) OutFileClicked(name); };
-			files.Controls.Add(b);
-			files.Controls.SetChildIndex(b, 0);
+			Control card = null;
+			foreach(Control c in files.Controls) if(c.Tag as string == name) { card = c; break; }
+			if(card != null) { card.Text = text; SizeCard((Button)card); }
+			else
+			{
+				// ширина — не больше полосы (длинное имя — с многоточием, полностью — в подсказке): без горизонтальной прокрутки
+				Button b = new Button { Text = text, Tag = name, AutoEllipsis = true, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft };
+				b.Click += (s, e) => { if(OutFileClicked != null) OutFileClicked(name); };
+				cardtips.SetToolTip(b, name + " — скачать и открыть");
+				files.Controls.Add(b);
+				SizeCard(b);
+				card = b;
+				Note("Claude положил файл в ~/out: " + name + " (" + FormatSize(size) + ") — кнопка над полем запроса: скачать и открыть");
+			}
+			files.Controls.SetChildIndex(card, 1);
+			while(files.Controls.Count > MAXCARDS + 1)
+			{
+				Control old = files.Controls[files.Controls.Count - 1];
+				files.Controls.Remove(old);
+				old.Dispose();
+			}
 			files.Visible = true;
-			Note("Claude положил файл в ~/out: " + name + " (" + FormatSize(size) + ") — кнопка над полем запроса: скачать и открыть");
+			FitStrips();
 		}
 
-		public IEnumerable<string> OutFiles { get { foreach(Control c in files.Controls) yield return c.Tag as string; } }
+		public IEnumerable<string> OutFiles { get { foreach(Control c in files.Controls) if(c.Tag is string) yield return (string)c.Tag; } }
 
 		public void ClearOutFiles()
 		{
-			foreach(Control c in files.Controls) c.Dispose();
-			files.Controls.Clear();
+			List<Control> cards = files.Controls.Cast<Control>().Where(c => c != clearfiles).ToList();
+			foreach(Control c in cards) { files.Controls.Remove(c); c.Dispose(); }
 			files.Visible = false;
+			FitStrips();
+		}
+
+		// Высота полос карточек и вложений: по содержимому, но не выше MAXSTRIP и не больше половины места, которое остаётся
+		// после прочих панелей и MINLOG для ленты чата; лишнее — прокруткой внутри полосы
+		private void FitStrips()
+		{
+			if(files == null || atts == null || log == null) return;
+			int other = 0;
+			foreach(Control c in Controls) if(c.Visible && c != files && c != atts && c != log) other += c.Height;
+			int room = Math.Max(0, ClientSize.Height - other - MINLOG);
+			foreach(Control c in files.Controls) if(c != clearfiles && c is Button) SizeCard((Button)c);
+			int strips = (files.Visible ? 1 : 0) + (atts.Visible ? 1 : 0);
+			int max = strips > 0 ? Math.Min(MAXSTRIP, room / strips) : MAXSTRIP;
+			foreach(FlowLayoutPanel p in new[] { files, atts })
+			{
+				if(!p.Visible) continue;
+				int want = p.GetPreferredSize(new Size(Math.Max(60, p.ClientSize.Width), 0)).Height;
+				int h = Math.Max(Math.Min(want, max), Math.Min(30, room));
+				if(p.Height != h) p.Height = h;
+			}
+		}
+
+		protected override void OnResize(EventArgs e)
+		{
+			base.OnResize(e);
+			FitStrips();
+		}
+
+		// Карточка ~/out: по тексту, но не шире полосы (место под вертикальную прокрутку)
+		private void SizeCard(Button b)
+		{
+			Size pref = b.GetPreferredSize(Size.Empty);
+			int maxw = Math.Max(80, files.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - b.Margin.Horizontal - 4);
+			Size want = new Size(Math.Min(pref.Width, maxw), pref.Height);
+			if(b.Size != want) b.Size = want;
 		}
 
 		private static string FormatSize(long n)
