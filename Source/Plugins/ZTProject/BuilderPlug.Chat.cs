@@ -140,11 +140,13 @@ namespace CodeImp.DoomBuilder.ZTProject
 			if(mcp == null) SetMcpMode(McpMode.ReadWrite, false);
 			if(mcp == null) return Fail("MCP-сервер UDB не запустился");
 
+			List<string> setupnotes = new List<string>();     // заметки подготовки машины — в ленту после её очистки
 			try
 			{
 				string setup = Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "bash -s" }), RemoteSetup(mcp.Token), 60000) ?? "";
 				System.Text.RegularExpressions.Match pm = System.Text.RegularExpressions.Regex.Match(setup, @"ZTPORT (\d+)");
 				chatremoteport = pm.Success ? int.Parse(pm.Groups[1].Value, CultureInfo.InvariantCulture) : (ChatPortSetting > 0 ? ChatPortSetting : 47391);
+				foreach(string line in setup.Split('\n')) if(line.StartsWith("ZTNOTE ", StringComparison.Ordinal)) setupnotes.Add(line.Substring(7).Trim());
 			}
 			catch(Exception ex) { return Fail("не удалось подготовить машину: " + ex.Message.Split('\n')[0]); }
 
@@ -234,6 +236,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			chatssh = ssh;
 			chathost = host;
 			ScanOut(false);     // что уже лежит в ~/out — не новое
+			foreach(string n in setupnotes) chatpanel.Note(n);
 			chatpanel.Note((resume != null ? "продолжение сессии " + resume : "новый чат") + " — " + host + ", MCP UDB через порт " + chatremoteport);
 			try { chat.Start(ssh, host, chatremoteport, mcp.Port, cmd); }
 			catch(Exception ex) { chat = null; return Fail("ssh не запустился: " + ex.Message); }
@@ -423,6 +426,22 @@ namespace CodeImp.DoomBuilder.ZTProject
 			       "P=" + (ChatPortSetting > 0 ? ChatPortSetting.ToString(CultureInfo.InvariantCulture) : "") + "\n" +
 			       "[ -n \"$P\" ] || P=$((47390 + $(id -u) - 1000))\n" +
 			       "{ [ \"$P\" -ge 1024 ] && [ \"$P\" -le 65535 ]; } || P=47391\n" +
+			       // порт держит прежний сеанс чата этого же пользователя: UDB упал или закрыт с открытым чатом — ssh на ПК и сеанс
+			       // на машине остались (sshd без ClientAliveInterval о разрыве не узнаёт), новый -R падал «remote port forwarding
+			       // failed». ss -p номер sshd не покажет (процесс закрыт для чтения), поэтому сеансы чата — по Claude этого
+			       // пользователя с --mcp-config ~/.zt/udb-mcp.json: он и его sshd завершаются, порт освобождается. Git и сессии
+			       // Claude Desktop не трогаются. Занят чужим — следующий свободный (+100)
+			       "if ss -ltnH \"sport = :$P\" | grep -q .; then\n" +
+			       "  for c in $(pgrep -u \"$(id -u)\" -f -- \"--mcp-config $HOME/.zt/udb-mcp.json\"); do\n" +
+			       "    pp=$(ps -o ppid= -p \"$c\" | tr -d ' '); pc=$(ps -o comm= -p \"$pp\" 2>/dev/null)\n" +
+			       "    kill \"$c\" 2>/dev/null || continue\n" +
+			       "    case \"$pc\" in sshd*) kill \"$pp\" 2>/dev/null ;; esac\n" +
+			       "    echo \"ZTNOTE порт $P держал прежний сеанс чата — он завершён\"\n" +
+			       "  done\n" +
+			       "fi\n" +
+			       "for i in 1 2 3 4 5 6 7 8 9 10; do ss -ltnH \"sport = :$P\" | grep -q . || break; sleep 0.3; done\n" +
+			       "k=0; while ss -ltnH \"sport = :$P\" | grep -q . && [ $k -lt 20 ]; do P=$((P + 100)); k=$((k + 1)); done\n" +
+			       "[ $k -eq 0 ] || echo \"ZTNOTE порт занят другим процессом — взят $P\"\n" +
 			       "cat > ~/.zt/udb-mcp.json <<ZTEOF\n" + mcpjson + "\nZTEOF\n" +
 			       "cat > ~/.zt/chat.sh <<'ZTEOF'\n" +
 			       "#!/usr/bin/env bash\n" +
