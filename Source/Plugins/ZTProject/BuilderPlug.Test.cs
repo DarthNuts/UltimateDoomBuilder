@@ -48,24 +48,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			try { modargs = LaunchArgs(e, gz, Path.Combine(current.ProjectDir, "src")); }
 			catch(Exception ex) { return ex.Message; }
 
-			// Карта — во временный WAD, как у Test Map UDB (скрипты компилируются; ошибки — в редакторе скриптов)
 			string tmp = Path.Combine(Path.GetTempPath(), "ZTWorkbench-test");
-			Directory.CreateDirectory(tmp);
-			string wad = Path.Combine(tmp, current.MapName + ".wad");
+			string wad;
+			string err = SaveTestWad(tmp, out wad);
+			if(err != null) return err;
 			log = Path.Combine(tmp, "test.log");
-			try { if(File.Exists(wad)) File.Delete(wad); }
-			catch(IOException) { return "временный WAD занят — закрыта ли прошлая игра?"; }
-			Cursor.Current = Cursors.WaitCursor;
-			General.Plugins.OnMapSaveBegin(SavePurpose.Testing);
-			bool saved = General.Map.SaveMap(wad, SavePurpose.Testing);
-			General.Plugins.OnMapSaveEnd(SavePurpose.Testing);
-			Cursor.Current = Cursors.Default;
-			if(!saved) return "карта не сохранилась для теста";
-			if(General.Map.Errors.Count > 0)
-			{
-				ZTMapTools.ShowScriptErrors(General.Map.Errors.ToList());
-				return "ошибки в скриптах карты — тест не запущен";
-			}
 
 			List<string> args = new List<string>(modargs) { "-file", wad, "+map", current.MapName };
 			if(!e.ConsoleToStdout) args.AddRange(new[] { "+logfile", log });
@@ -100,6 +87,31 @@ namespace CodeImp.DoomBuilder.ZTProject
 				if(writer != null) lock(writer) writer.Dispose();
 				try { File.Delete(wad); } catch(Exception) { }
 			});
+			return null;
+		}
+
+		// Открытая карта проекта — во временный WAD в папке dir, как у Test Map UDB (скрипты компилируются; ошибки — в
+		// редакторе скриптов). null — сохранена; иначе — почему нет. Только в потоке интерфейса.
+		internal string SaveTestWad(string dir, out string wad)
+		{
+			wad = null;
+			if(General.Map == null || current == null) return "открыта не карта проекта";
+			Directory.CreateDirectory(dir);
+			string path = Path.Combine(dir, current.MapName + ".wad");
+			try { if(File.Exists(path)) File.Delete(path); }
+			catch(IOException) { return "временный WAD занят — закрыта ли прошлая игра?"; }
+			Cursor.Current = Cursors.WaitCursor;
+			General.Plugins.OnMapSaveBegin(SavePurpose.Testing);
+			bool saved = General.Map.SaveMap(path, SavePurpose.Testing);
+			General.Plugins.OnMapSaveEnd(SavePurpose.Testing);
+			Cursor.Current = Cursors.Default;
+			if(!saved) return "карта не сохранилась для теста";
+			if(General.Map.Errors.Count > 0)
+			{
+				ZTMapTools.ShowScriptErrors(General.Map.Errors.ToList());
+				return "ошибки в скриптах карты — игра не запущена";
+			}
+			wad = path;
 			return null;
 		}
 

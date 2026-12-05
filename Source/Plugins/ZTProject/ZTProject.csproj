@@ -44,6 +44,12 @@
     <Compile Include="BuilderPlug.Chat.cs" />
     <Compile Include="BuilderPlug.Ci.cs" />
     <Compile Include="BuilderPlug.Engine.cs" />
+    <Compile Include="BuilderPlug.Debug.cs" />
+    <Compile Include="Dap\BreakpointCondition.cs" />
+    <Compile Include="Dap\DapClient.cs" />
+    <Compile Include="Dap\DebugSession.cs" />
+    <Compile Include="Dap\GameWindow.cs" />
+    <Compile Include="Mcp\McpToolsDebug.cs" />
     <Compile Include="Chat\ChatList.cs" />
     <Compile Include="Chat\ChatPanel.cs" />
     <Compile Include="Chat\ChatSession.cs" />

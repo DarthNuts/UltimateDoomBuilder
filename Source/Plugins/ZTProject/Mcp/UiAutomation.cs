@@ -15,6 +15,9 @@ using System.Windows.Forms;
 
 namespace CodeImp.DoomBuilder.ZTProject.Mcp
 {
+	// Окно только для человека (подтверждение действий ИИ): ui_click, ui_select_rows и ui_set_text его не трогают
+	internal interface IHumanOnly { }
+
 	// Окна UDB для агента: формы WinForms (окна плагинов и UDB) и стандартные окна Windows (MessageBox). Прочитать
 	// содержимое, нажать кнопку, выбрать строки списка, ввести текст, снять картинку окна. Всё — в потоке интерфейса.
 	internal static class UiAutomation
@@ -166,10 +169,13 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 		private static Form FindForm(string title)
 		{
 			List<Form> forms = Application.OpenForms.Cast<Form>().Where(f => f.Visible).ToList();
+			Form found;
 			if(!string.IsNullOrEmpty(title))
-				return forms.LastOrDefault(f => f.Text.IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0);
-			Form modal = forms.LastOrDefault(f => f.Modal);
-			return modal ?? forms.LastOrDefault(f => f != General.MainWindow);
+				found = forms.LastOrDefault(f => f.Text.IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0);
+			else
+				found = forms.LastOrDefault(f => f.Modal) ?? forms.LastOrDefault(f => f != General.MainWindow);
+			if(found is IHumanOnly) throw new InvalidOperationException("окно «" + found.Text + "» — только для человека: ИИ его не нажимает");
+			return found;
 		}
 
 		private static IntPtr FindNative(string title)

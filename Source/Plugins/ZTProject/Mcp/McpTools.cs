@@ -64,7 +64,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			"scripts_compile; проверки — map_analysis. Окна UDB: ui_windows, ui_click, ui_select_rows, ui_set_text, screenshot. Действия UDB и плагина " +
 			"ZT: run_action (например ztproject_ztget — «Получить»), undo/redo, zt_set_project, zt_open_map, zt_reload_map. " +
 			"Номера элементов и имена полей — как в TEXTMAP; значения — литералы TEXTMAP (строки в кавычках). " +
-			"Действие, открывшее модальное окно, продолжается в UDB: смотрите ui_windows и нажимайте кнопки ui_click.";
+			"Действие, открывшее модальное окно, продолжается в UDB: смотрите ui_windows и нажимайте кнопки ui_click. " +
+			"Отладка ZScript/DECORATE в UZDoom на ПК: dbg_start (точки сразу) → dbg_wait → dbg_stack / dbg_vars / dbg_eval → " +
+			"dbg_step / dbg_continue → dbg_stop.";
 
 		private static readonly Encoding Bytes = Encoding.GetEncoding(28591);
 
@@ -83,6 +85,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			this.plug = plug;
 			Register();
 			RegisterMore();
+			RegisterDebug();
 		}
 
 		#endregion
