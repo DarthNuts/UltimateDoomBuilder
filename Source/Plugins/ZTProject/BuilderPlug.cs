@@ -70,10 +70,12 @@ namespace CodeImp.DoomBuilder.ZTProject
 			InitMcp();
 			InitChat();
 			InitSetup();
+			InitEngine();
 		}
 
 		public override void Dispose()
 		{
+			DisposeEngine();
 			DisposeSetup();
 			DisposeChat();
 			DisposeMcp();

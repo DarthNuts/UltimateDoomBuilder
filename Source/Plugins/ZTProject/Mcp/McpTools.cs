@@ -476,12 +476,64 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 
 			Add("zt_get_build", "Плагин ZT: «Получить сборку» — машина собирает WAD и pk3 своей ветки с сервера (в ~/ci, тот же коммит " +
 			    "повторно не собирается), плагин скачивает изменившиеся файлы и перечитывает ресурсы UDB. Идёт в фоне: ход — " +
-			    "map_info → zt.build.", Schema("dest", "string", "папка для файлов (по умолчанию — папка GZDoom из настроек)"), true,
-			    a => ToolResult.Text(plug.GetBuild(Str(a, "dest"))));
+			    "map_info → zt.build.", Schema("dest", "string", "папка для файлов (по умолчанию — папка выбранного движка)",
+			                                   "engine", "string", "gzdoom | uzdoom — в папку этого движка (по умолчанию — выбранный)"), true,
+			    a => ToolResult.Text(plug.GetBuild(Str(a, "dest"), Str(a, "engine"))));
+
+			tools.Add(new Tool
+			{
+				Name = "zt_engine", Writes = true, OwnThread = true,
+				Description = "Плагин ZT: движок игры (ZT/uzdoom-plan.md §2) — GZDoom или UZDoom. Без аргументов — состояние: выбранный " +
+				              "движок, папки, игровые конфигурации UDB, «проверять на обоих». engine — переключить (как ZT → Движок: открытая " +
+				              "карта проекта сохраняется и открывается заново с конфигурацией движка); dir — папка игры движка (engine или " +
+				              "выбранного; конфигурация UDB настраивается по ней); check_both — проверки в UDB и на машине на обоих движках; " +
+				              "install_remote — поставить UZDoom на машину (~/.zt/uzdoom своего пользователя, в фоне; ход — map_info → zt.build).",
+				Schema = Schema("engine", "string", "gzdoom | uzdoom",
+				                "dir", "string", "папка игры (где exe и ZeroTolerance.bat)",
+				                "check_both", "boolean", "проверять на обоих движках",
+				                "install_remote", "boolean", "установить UZDoom на машину",
+				                "wait_ms", "integer", "сколько ждать переключения, по умолчанию 120000"),
+				Run = a =>
+				{
+					string engine = Str(a, "engine"), dir = Str(a, "dir");
+					object both = Arg(a, "check_both");
+					List<string> notes = new List<string>();
+					if(engine != null || dir != null || both != null)
+					{
+						EngineProfile e;
+						try { e = engine != null ? BuilderPlug.EngineFor(engine) : BuilderPlug.CurrentEngine; }
+						catch(ArgumentException ex) { return ToolResult.Error(ex.Message); }
+						string result;
+						Exception error;
+						bool finished = UiWait(() =>
+						{
+							List<string> done = new List<string>();
+							if(dir != null) { string n = plug.SetEngineDirForMcp(e, dir); done.Add("папка " + e.Title + " — " + dir + (n != null ? "; " + n : "")); }
+							if(both != null) { plug.SetCheckBothForMcp(Bool(a, "check_both", false)); done.Add("проверять на обоих — " + (BuilderPlug.CheckBoth ? "да" : "нет")); }
+							if(engine != null) done.Add(plug.SwitchEngine(e, false));
+							return string.Join("; ", done);
+						}, Int(a, "wait_ms", 120000), out result, out error);
+						if(error != null) return ToolResult.Error(error.Message);
+						if(!finished) return RunUiAsync("zt_engine", () => "", 0);     // ждёт окна — ответ со списком окон
+						notes.Add(result);
+					}
+					if(Bool(a, "install_remote", false))
+					{
+						bool timedout;
+						string s = (string)McpServer.OnUi(() => plug.InstallRemoteUzdoom(null), 20000, out timedout);
+						notes.Add(timedout ? "UDB занят (модальное окно?) — ui_windows" : s);
+					}
+					bool to;
+					Dictionary<string, object> st = (Dictionary<string, object>)McpServer.OnUi(() => plug.EngineStatusForMcp(), 20000, out to);
+					if(to) return ToolResult.Error("UDB занят (модальное окно?) — ui_windows");
+					if(notes.Count > 0) st["done"] = notes;
+					return ToolResult.Json(st);
+				}
+			});
 
 			Add("zt_project_checks", "Плагин ZT: быстрые проверки проекта (ZT/workbench-plan.md §12) — имена не из ASCII, копии «* (1)», " +
-			    "CRLF menudef.txt, ключи LANGUAGE, звуки SNDINFO, кадры спрайтов; строки, звуки и спрайты игры (gzdoom.pk3, IWAD, " +
-			    "сторонние pk3) считаются определёнными. changed_only — только в изменённых файлах рабочей копии (как перед «Отправить»).",
+			    "CRLF menudef.txt, ключи LANGUAGE, звуки SNDINFO, кадры спрайтов; строки, звуки и спрайты игры (gzdoom.pk3 или uzdoom.pk3 " +
+			    "выбранного движка, IWAD, сторонние pk3) считаются определёнными. changed_only — только в изменённых файлах рабочей копии (как перед «Отправить»).",
 			    Schema("changed_only", "boolean", "только изменённые файлы"), false, a =>
 			{
 				string dir = plug.ProjectDirForMcp;
@@ -500,7 +552,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			});
 
 			Add("zt_ci_status", "Плагин ZT: итог сборки и проверок на машине после «Отправить» / «Получить» (WAD, pk3, ZScript полным " +
-			    "набором модов): «идёт: …», «ok <ветка> <коммит>», «fail …» с ошибками. start — запустить сейчас для текущей ветки.",
+			    "набором модов на выбранном движке или на обоих — zt_engine): «идёт: …», «ok <ветка> <коммит> <движки>», «fail …» с " +
+			    "ошибками. start — запустить сейчас для текущей ветки.",
 			    Schema("start", "boolean", "запустить сборку и проверки сейчас"), false, a =>
 			{
 				if(Bool(a, "start", false))
@@ -544,16 +597,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 		// Не дождались — ответ со списком окон; работа в UDB продолжается.
 		private static ToolResult RunUiAsync(string what, Func<string> f, int wait)
 		{
-			System.Threading.ManualResetEvent done = new System.Threading.ManualResetEvent(false);
-			Exception error = null;
-			string result = null;
-			General.MainWindow.BeginInvoke((MethodInvoker)delegate
-			{
-				try { result = f(); }
-				catch(Exception ex) { error = ex; }
-				finally { done.Set(); }
-			});
-			bool finished = done.WaitOne(Math.Max(0, wait));
+			string result;
+			Exception error;
+			bool finished = UiWait(f, wait, out result, out error);
 			if(error != null) return ToolResult.Error(what + ": " + error.Message);
 			bool timedout;
 			object windows = McpServer.OnUi(() => UiAutomation.Windows(), 10000, out timedout);
@@ -563,6 +609,24 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				{ "result", finished ? result : "ещё выполняется — скорее всего, ждёт ответа в окне (ui_windows, ui_click)" },
 				{ "windows", windows }
 			});
+		}
+
+		// f — в поток интерфейса; ждать не дольше wait мс. false — не дождались (работа продолжается)
+		private static bool UiWait(Func<string> f, int wait, out string result, out Exception error)
+		{
+			System.Threading.ManualResetEvent done = new System.Threading.ManualResetEvent(false);
+			Exception err = null;
+			string res = null;
+			General.MainWindow.BeginInvoke((MethodInvoker)delegate
+			{
+				try { res = f(); }
+				catch(Exception ex) { err = ex; }
+				finally { done.Set(); }
+			});
+			bool finished = done.WaitOne(Math.Max(0, wait));
+			result = finished ? res : null;
+			error = finished ? err : null;
+			return finished;
 		}
 
 		private Dictionary<string, object> MapInfo()

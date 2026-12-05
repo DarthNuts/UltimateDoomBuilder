@@ -28,7 +28,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 		{
 			ToolStripMenuItem item = new ToolStripMenuItem("Проверки проекта (имена, LANGUAGE, звуки, спрайты)", null, (s, e) => ProjectChecksAction());
 			int i = 0;
-			while(i < menu.DropDownItems.Count && menu.DropDownItems[i].Text != "Проверить скрипты мода (GZDoom)") i++;
+			while(i < menu.DropDownItems.Count && menu.DropDownItems[i] != checkmenu) i++;
 			menu.DropDownItems.Insert(Math.Min(i + 1, menu.DropDownItems.Count), item);
 		}
 
@@ -48,20 +48,22 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		#region ================== Run
 
-		// Архивы игры, ресурсы которых считаются определёнными: gzdoom.pk3, game_support.pk3, IWAD и сторонние файлы из
-		// ZeroTolerance.bat (сам мод — из рабочей копии). Папка GZDoom не известна — только проект.
+		// Архивы игры, ресурсы которых считаются определёнными: базовый pk3 выбранного движка (gzdoom.pk3 / uzdoom.pk3),
+		// game_support.pk3, IWAD и сторонние файлы из ZeroTolerance.bat (сам мод — из рабочей копии). Папка движка не известна —
+		// только проект.
 		private List<string> GameArchives()
 		{
 			List<string> list = new List<string>();
-			string gz = General.Settings.ReadPluginSetting("gzdoomdir", "");
+			EngineProfile eng = CurrentEngine;
+			string gz = General.Settings.ReadPluginSetting(eng.DirSetting, "");
 			if(!Directory.Exists(gz)) return list;
-			foreach(string n in new[] { "gzdoom.pk3", "game_support.pk3" })
+			foreach(string n in new[] { eng.BasePk3, "game_support.pk3" })
 				if(File.Exists(Path.Combine(gz, n))) list.Add(Path.Combine(gz, n));
 			string iwad = new[] { "doom2.wad", "freedoom2.wad" }.Select(n => Path.Combine(gz, n)).FirstOrDefault(File.Exists);
 			if(iwad != null) list.Add(iwad);
 			try
 			{
-				foreach(string a in LaunchArgs(gz, "?src"))
+				foreach(string a in LaunchArgs(eng, gz, "?src"))
 				{
 					if(a.StartsWith("-") || a.StartsWith("+") || a == "?src") continue;
 					string p = Path.IsPathRooted(a) ? a : Path.Combine(gz, a);

@@ -16,14 +16,13 @@ using CodeImp.DoomBuilder.IO;
 
 namespace CodeImp.DoomBuilder.ZTProject
 {
-	// Первая настройка UDB у нового человека (ZT/design-setup.md): файл setup.json от скрипта ZT-Setup (папка проекта и папка
-	// игры), игровая конфигурация «GZDoom: Doom 2 (UDMF)» по папке игры и параметры карты проекта без окна при первом
-	// открытии. У владельца всё уже настроено руками — тогда здесь ничего не меняется.
+	// Первая настройка UDB у нового человека (ZT/design-setup.md): файл setup.json от скрипта ZT-Setup (папка проекта и папки
+	// игры), игровая конфигурация движка («GZDoom: Doom 2 (UDMF)» или «UZDoom: Doom 2 (UDMF)») по папке игры и параметры карты
+	// проекта без окна при первом открытии. У владельца всё уже настроено руками — тогда здесь ничего не меняется.
 	public partial class BuilderPlug
 	{
 		#region ================== Constants and variables
 
-		internal const string GAMECONFIG = "GZDoom_DoomUDMF.cfg";
 		private const string TESTPARAMS = "-iwad \"%WP\" -skill \"%S\" -file \"%AP\" \"%F\" +map %L %NM";
 		private Timer setuptimer;
 
@@ -38,7 +37,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		private void InitSetup()
 		{
-			menu.DropDownItems.Add(new ToolStripMenuItem("Настроить игру по папке GZDoom…", null, (s, e) => SetupGameAction()));
+			setupgamemenu = new ToolStripMenuItem("Настроить игру по папке GZDoom…", null, (s, e) => SetupGameAction());
+			menu.DropDownItems.Add(setupgamemenu);
 			// setup.json — после запуска UDB (окно и игровые конфигурации уже есть)
 			setuptimer = new Timer { Interval = 1000 };
 			setuptimer.Tick += (s, e) => { setuptimer.Stop(); ApplySetupFile(); };
@@ -54,8 +54,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		#region ================== Setup file
 
-		// setup.json (пишет ZT-Setup.ps1): {"projectdir": "...", "gzdoomdir": "..."} — применяется один раз, затем
-		// переименовывается в setup.applied.json; повторный запуск скрипта применяет заново
+		// setup.json (пишет ZT-Setup.ps1): {"projectdir": "...", "gzdoomdir": "...", "uzdoomdir": "...", "engine": "gzdoom"} —
+		// любые ключи по желанию; применяется один раз, затем переименовывается в setup.applied.json; повторный запуск скрипта
+		// применяет заново
 		private void ApplySetupFile()
 		{
 			string path = SetupFile;
@@ -66,7 +67,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
 				object v;
 				string pd = d.TryGetValue("projectdir", out v) ? v as string : null;
-				string gz = d.TryGetValue("gzdoomdir", out v) ? v as string : null;
+				string engine = d.TryGetValue("engine", out v) ? v as string : null;
 
 				if(!string.IsNullOrEmpty(pd))
 				{
@@ -78,16 +79,25 @@ namespace CodeImp.DoomBuilder.ZTProject
 					}
 					else problems.Add("в папке " + pd + " нет проекта (" + ProjectMap.MANIFEST + ")");
 				}
-				if(!string.IsNullOrEmpty(gz))
+				foreach(EngineProfile e in ENGINES)
 				{
-					if(File.Exists(Path.Combine(gz, "gzdoom.exe")))
+					string gz = d.TryGetValue(e.DirSetting, out v) ? v as string : null;
+					if(string.IsNullOrEmpty(gz)) continue;
+					if(File.Exists(Path.Combine(gz, e.Exe)))
 					{
-						General.Settings.WritePluginSetting("gzdoomdir", Path.GetFullPath(gz));
-						done.Add("папка игры — " + Path.GetFullPath(gz));
-						done.Add(EnsureGameConfig(gz, true) ?? "игровая конфигурация уже настроена");
+						General.Settings.WritePluginSetting(e.DirSetting, Path.GetFullPath(gz));
+						done.Add("папка " + e.Title + " — " + Path.GetFullPath(gz));
+						done.Add(EnsureGameConfig(e, gz, true) ?? "игровая конфигурация " + e.Title + " уже настроена");
 					}
-					else problems.Add("в папке " + gz + " нет gzdoom.exe");
+					else problems.Add("в папке " + gz + " нет " + e.Exe);
 				}
+				if(!string.IsNullOrEmpty(engine))
+				{
+					EngineProfile e = EngineById(engine);
+					if(e != null) { General.Settings.WritePluginSetting("ztengine", e.Id); done.Add("движок — " + e.Title); }
+					else problems.Add("неизвестный движок «" + engine + "»");
+				}
+				UpdateEngineUi();
 				General.SaveSettings();
 
 				string applied = Path.Combine(Path.GetDirectoryName(path), "setup.applied.json");
@@ -112,49 +122,52 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		#region ================== Game configuration
 
-		// ZT → «Настроить игру по папке GZDoom…»: выбрать папку игры и заново собрать ресурсы и движок для теста
+		// ZT → «Настроить игру по папке <движок>…»: выбрать папку игры выбранного движка и заново собрать ресурсы и движок для
+		// теста его игровой конфигурации
 		private void SetupGameAction()
 		{
-			FolderSelectDialog fd = new FolderSelectDialog { Title = "ZT: папка игры (где gzdoom.exe и ZeroTolerance.bat)" };
-			string old = General.Settings.ReadPluginSetting("gzdoomdir", "");
+			EngineProfile eng = CurrentEngine;
+			FolderSelectDialog fd = new FolderSelectDialog { Title = "ZT: папка " + eng.Title + " (где " + eng.Exe + " и ZeroTolerance.bat)" };
+			string old = General.Settings.ReadPluginSetting(eng.DirSetting, "");
 			if(Directory.Exists(old)) fd.InitialDirectory = old;
 			if(!fd.ShowDialog(General.Interface.Handle) || string.IsNullOrEmpty(fd.FileName)) return;
 			string gz = fd.FileName;
-			if(!File.Exists(Path.Combine(gz, "gzdoom.exe")))
+			if(!File.Exists(Path.Combine(gz, eng.Exe)))
 			{
-				General.ShowWarningMessage("ZT: в папке " + gz + " нет gzdoom.exe.", MessageBoxButtons.OK);
+				General.ShowWarningMessage("ZT: в папке " + gz + " нет " + eng.Exe + ".", MessageBoxButtons.OK);
 				return;
 			}
-			General.Settings.WritePluginSetting("gzdoomdir", gz);
-			string r = EnsureGameConfig(gz, true) ?? "игровая конфигурация уже такая";
+			General.Settings.WritePluginSetting(eng.DirSetting, gz);
+			string r = EnsureGameConfig(eng, gz, true) ?? "игровая конфигурация уже такая";
 			General.SaveSettings();
+			UpdateEngineUi();
 			if(General.Map != null && General.Editing.Mode != null && !General.Editing.Mode.Attributes.Volatile)
 				General.Actions.InvokeAction("builder_reloadresources");
 			MessageBox.Show(General.MainWindow, "ZT: " + r + ".", "ZT", MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 
-		// Игровая конфигурация «GZDoom: Doom 2 (UDMF)» по папке игры. Ресурсы: gzdoom.pk3 (не для теста), IWAD (doom2.wad, иначе
-		// freedoom2.wad), сторонние файлы из ZeroTolerance.bat по порядку, ZeroTolerance.pk3 последним (у карт проекта его
-		// заменяет src/); движок для теста — gzdoom.exe этой папки. full = false — только дописать недостающее
-		// (ZeroTolerance.pk3 после «Получить сборку», движок, если не задан): настроенное человеком не трогается.
-		// Итог — строкой; null — ничего не менялось.
-		internal static string EnsureGameConfig(string gz, bool full)
+		// Игровая конфигурация движка («GZDoom: Doom 2 (UDMF)» / «UZDoom: Doom 2 (UDMF)») по папке игры. Ресурсы: базовый pk3
+		// движка (не для теста), IWAD (doom2.wad, иначе freedoom2.wad), сторонние файлы из ZeroTolerance.bat по порядку,
+		// ZeroTolerance.pk3 последним (у карт проекта его заменяет src/); движок для теста — exe этой папки. full = false —
+		// только дописать недостающее (ZeroTolerance.pk3 после «Получить сборку», движок, если не задан): настроенное человеком
+		// не трогается. Итог — строкой; null — ничего не менялось.
+		internal static string EnsureGameConfig(EngineProfile eng, string gz, bool full)
 		{
 			if(string.IsNullOrEmpty(gz) || !Directory.Exists(gz)) return null;
-			if(!General.ConfigurationInfoExist(GAMECONFIG)) return "нет игровой конфигурации " + GAMECONFIG;
-			ConfigurationInfo ci = General.GetConfigurationInfo(GAMECONFIG);
+			if(!General.ConfigurationInfoExist(eng.GameConfig)) return "нет игровой конфигурации " + eng.GameConfig;
+			ConfigurationInfo ci = General.GetConfigurationInfo(eng.GameConfig);
 			List<string> changes = new List<string>();
-			full = full || !GameConfigReady();      // в конфигурации нет даже IWAD — её никто не настраивал: собрать целиком
+			full = full || !GameConfigReady(eng);      // в конфигурации нет даже IWAD — её никто не настраивал: собрать целиком
 
 			string pk3 = Path.Combine(gz, BUILD_PK3);
 			if(full)
 			{
 				DataLocationList list = new DataLocationList();
-				string gzpk3 = Path.Combine(gz, "gzdoom.pk3");
-				if(File.Exists(gzpk3)) list.Add(new DataLocation(DataLocation.RESOURCE_PK3, gzpk3, false, false, true, new List<string> { "gzdoom" }));
+				string gzpk3 = Path.Combine(gz, eng.BasePk3);
+				if(File.Exists(gzpk3)) list.Add(new DataLocation(DataLocation.RESOURCE_PK3, gzpk3, false, false, true, new List<string> { eng.Id }));
 				string iwad = new[] { "doom2.wad", "freedoom2.wad" }.Select(n => Path.Combine(gz, n)).FirstOrDefault(File.Exists);
 				if(iwad != null) list.Add(Resource(iwad));
-				foreach(string f in BatFiles(gz)) list.Add(Resource(f));
+				foreach(string f in BatFiles(eng, gz)) list.Add(Resource(f));
 				if(File.Exists(pk3)) list.Add(Resource(pk3));
 
 				string before = string.Join("|", ci.Resources.Select(r => r.location + "*" + r.notfortesting));
@@ -174,7 +187,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				changes.Add(BUILD_PK3 + " — в ресурсы");
 			}
 
-			string exe = Path.Combine(gz, "gzdoom.exe");
+			string exe = Path.Combine(gz, eng.Exe);
 			if(File.Exists(exe))
 			{
 				if(ci.TestEngines.Count == 0) { ci.TestEngines.Add(new EngineInfo()); ci.CurrentEngineIndex = 0; }
@@ -183,7 +196,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				if(unset || full && !string.Equals(e.TestProgram, exe, StringComparison.OrdinalIgnoreCase))
 				{
 					e.TestProgram = exe;
-					e.TestProgramName = "gzdoom";
+					e.TestProgramName = eng.Id;
 					if(string.IsNullOrEmpty(e.TestParameters) || full) e.TestParameters = TESTPARAMS;
 					changes.Add("тест карты — " + exe);
 				}
@@ -205,12 +218,12 @@ namespace CodeImp.DoomBuilder.ZTProject
 		}
 
 		// Сторонние файлы из ZeroTolerance.bat (без ZeroTolerance.wad/.pk3) — те, что есть в папке игры
-		private static List<string> BatFiles(string gz)
+		private static List<string> BatFiles(EngineProfile eng, string gz)
 		{
 			List<string> list = new List<string>();
 			try
 			{
-				foreach(string a in LaunchArgs(gz, "?src"))
+				foreach(string a in LaunchArgs(eng, gz, "?src"))
 				{
 					if(a.StartsWith("-") || a.StartsWith("+") || a == "?src") continue;
 					string p = Path.IsPathRooted(a) ? a : Path.Combine(gz, a);
@@ -222,24 +235,25 @@ namespace CodeImp.DoomBuilder.ZTProject
 		}
 
 		// Конфигурация готова для карт проекта без окна параметров: есть IWAD и движок для теста
-		private static bool GameConfigReady()
+		internal static bool GameConfigReady(EngineProfile eng)
 		{
-			if(!General.ConfigurationInfoExist(GAMECONFIG)) return false;
-			ConfigurationInfo ci = General.GetConfigurationInfo(GAMECONFIG);
+			if(!General.ConfigurationInfoExist(eng.GameConfig)) return false;
+			ConfigurationInfo ci = General.GetConfigurationInfo(eng.GameConfig);
 			return ci.Resources.Any(r => r.location != null && Path.GetFileName(r.location).EndsWith("doom2.wad", StringComparison.OrdinalIgnoreCase));
 		}
 
-		// Первое открытие карты проекта: .dbs рядом с временным WAD — игровая конфигурация ZT и компилятор скриптов по
-		// умолчанию (как выбрало бы окно параметров). false — конфигурация не готова: будет окно параметров UDB
+		// Первое открытие карты проекта: .dbs рядом с временным WAD — игровая конфигурация выбранного движка и компилятор
+		// скриптов по умолчанию (как выбрало бы окно параметров). false — конфигурация не готова: будет окно параметров UDB
 		internal static bool WriteDefaultDbs(ProjectMap pm)
 		{
 			string dbs = Path.ChangeExtension(pm.WadPath, ".dbs");
 			if(File.Exists(dbs)) return true;
-			if(!GameConfigReady()) return false;
-			ConfigurationInfo ci = General.GetConfigurationInfo(GAMECONFIG);
+			EngineProfile eng = CurrentEngine;
+			if(!GameConfigReady(eng)) return false;
+			ConfigurationInfo ci = General.GetConfigurationInfo(eng.GameConfig);
 			Configuration cfg = new Configuration(true);
 			cfg.WriteSetting("type", "Doom Builder Map Settings Configuration");
-			cfg.WriteSetting("gameconfig", GAMECONFIG);
+			cfg.WriteSetting("gameconfig", eng.GameConfig);
 			cfg.WriteSetting("strictpatches", 1);
 			cfg.WriteSetting("maps." + pm.MapName + ".scriptcompiler", ci.DefaultScriptCompiler ?? "");
 			return cfg.SaveConfiguration(dbs);

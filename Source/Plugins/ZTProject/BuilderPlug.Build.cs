@@ -21,7 +21,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 {
 	// «Получить сборку» (ZT/workbench-plan.md §2, этап 2): машина собирает WAD и pk3 из своей ветки на сервере — в отдельной
 	// копии ~/ci/ZeroTolerance, не трогая рабочую копию, где работает Claude, — и плагин скачивает изменившиеся файлы в папку
-	// GZDoom (сверка sha256, запись через .part). Потом UDB перечитывает ресурсы. Всё идёт в фоне, UDB не замирает.
+	// выбранного движка (сверка sha256, запись через .part). Потом UDB перечитывает ресурсы. Всё идёт в фоне, UDB не замирает.
 	public partial class BuilderPlug
 	{
 		#region ================== Variables
@@ -68,14 +68,20 @@ namespace CodeImp.DoomBuilder.ZTProject
 		[BeginAction("ztgetbuild")]
 		private void GetBuildAction() { GetBuild(null); }
 
-		// dest — папка GZDoom (null — из настроек или ресурсов игровой конфигурации). Возвращает сразу, сборка — в фоне.
-		internal string GetBuild(string dest)
+		// dest — папка для файлов (null — папка движка engine: из настроек или ресурсов его игровой конфигурации; engine null —
+		// выбранный в ZT → Движок). Возвращает сразу, сборка — в фоне.
+		internal string GetBuild(string dest) { return GetBuild(dest, null); }
+
+		internal string GetBuild(string dest, string engine)
 		{
 			if(building) return "сборка уже идёт";
 			string dir = dest == null ? EnsureProjectDir() : ProjectDir;
 			if(dir == null || !ProjectMap.IsProjectDir(dir)) return "папка проекта не выбрана";
-			string gz = dest ?? GzdoomDir();
-			if(gz == null) return "папка GZDoom не выбрана";
+			EngineProfile e;
+			try { e = EngineFor(engine); }
+			catch(ArgumentException ex) { return ex.Message; }
+			string gz = dest ?? EngineDir(e, dest == null && engine == null);
+			if(gz == null) return "папка " + e.Title + " не выбрана";
 
 			string branch = CurrentBranch(dir);
 			string url = Git.Run(dir, "config", "--get", "remote.origin.url").StdOut.Trim();
@@ -94,7 +100,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			SetBuildStatus("сборка ветки " + branch + " на машине…", false);
 			Task.Run(() => RunBuild(ssh, host, bare, branch, gz)).ContinueWith(t =>
 			{
-				General.MainWindow.BeginInvoke((MethodInvoker)delegate { BuildDone(t.IsFaulted ? null : t.Result, t.Exception, gz); });
+				General.MainWindow.BeginInvoke((MethodInvoker)delegate { BuildDone(t.IsFaulted ? null : t.Result, t.Exception, gz, e); });
 			});
 			return "сборка ветки " + branch + " запущена, файлы — в " + gz;
 		}
@@ -155,7 +161,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			return r;
 		}
 
-		private void BuildDone(BuildResult r, AggregateException error, string gz)
+		private void BuildDone(BuildResult r, AggregateException error, string gz, EngineProfile e)
 		{
 			building = false;
 			if(buildmenu != null) buildmenu.Enabled = true;
@@ -171,7 +177,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			              (r.Same.Count > 0 && r.Updated.Count > 0 ? "; без изменений " + string.Join(", ", r.Same) : "") +
 			              (r.Notes.Count > 0 ? "; " + string.Join("; ", r.Notes) : "") + " (" + gz + ")";
 			// Первая сборка у нового человека: ZeroTolerance.pk3 — в ресурсы игровой конфигурации (и движок, если не задан)
-			string cfgnote = EnsureGameConfig(gz, false);
+			string cfgnote = File.Exists(Path.Combine(gz, e.Exe)) ? EnsureGameConfig(e, gz, false) : null;
 			if(cfgnote != null) text += "; " + cfgnote;
 			// Новые ресурсы — UDB перечитывает их (карта и история отмены остаются)
 			if(r.Updated.Count > 0 && General.Map != null && General.Editing.Mode != null && !General.Editing.Mode.Attributes.Volatile)
@@ -186,26 +192,6 @@ namespace CodeImp.DoomBuilder.ZTProject
 		#endregion
 
 		#region ================== Helpers
-
-		// Папка GZDoom: из настроек плагина, иначе — папка ZeroTolerance.pk3 из ресурсов игровой конфигурации, иначе — выбор
-		private string GzdoomDir()
-		{
-			string dir = General.Settings.ReadPluginSetting("gzdoomdir", "");
-			if(Directory.Exists(dir)) return dir;
-			IEnumerable<DataLocation> res = General.Map != null && General.Map.ConfigSettings != null
-				? General.Map.ConfigSettings.Resources : General.Configs.SelectMany(c => c.Resources);
-			DataLocation pk3 = res.FirstOrDefault(d => d.location != null &&
-				string.Equals(Path.GetFileName(d.location), "ZeroTolerance.pk3", StringComparison.OrdinalIgnoreCase));
-			if(pk3.location != null) dir = Path.GetDirectoryName(pk3.location);   // DataLocation — структура
-			else
-			{
-				FolderSelectDialog fd = new FolderSelectDialog { Title = "ZT: папка GZDoom (куда класть ZeroTolerance.wad и ZeroTolerance.pk3)" };
-				if(!fd.ShowDialog(General.Interface.Handle) || string.IsNullOrEmpty(fd.FileName)) return null;
-				dir = fd.FileName;
-			}
-			General.Settings.WritePluginSetting("gzdoomdir", dir);
-			return dir;
-		}
 
 		private static string Sha256(string path)
 		{

@@ -185,6 +185,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			{
 				{ "project_dir", dir }, { "project_valid", valid }, { "branch", valid ? ReadBranch(dir) : null },
 				{ "project_map", current != null ? current.MapName : null },
+				{ "engine", CurrentEngine.Id }, { "check_both", CheckBoth },
 				{ "build", BuildStatus }
 			};
 		}
@@ -240,6 +241,10 @@ namespace CodeImp.DoomBuilder.ZTProject
 			}
 			Configuration cfg = new Configuration(dbs, true);
 			string configfile = cfg.ReadSetting("gameconfig", "");
+			// Конфигурация карт проекта — выбранного движка (ZT/uzdoom-plan.md, решение 7): .dbs один на карту, в нём могла
+			// остаться конфигурация прежнего движка
+			EngineProfile eng = CurrentEngine;
+			if(!string.Equals(configfile, eng.GameConfig, StringComparison.OrdinalIgnoreCase) && GameConfigReady(eng)) configfile = eng.GameConfig;
 			if(!General.ConfigurationInfoExist(configfile)) return null;
 			ConfigurationInfo ci = General.GetConfigurationInfo(configfile);
 			MapOptions options = new MapOptions(cfg, pm.MapName, ci.Configuration.ReadSetting("longtexturenames", false));

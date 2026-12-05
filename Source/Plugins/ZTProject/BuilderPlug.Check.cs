@@ -19,11 +19,12 @@ using CodeImp.DoomBuilder.ZT;
 
 namespace CodeImp.DoomBuilder.ZTProject
 {
-	// Проверка скриптов мода в UDB (ZT/workbench-plan.md §6, «GZDoom как компилятор»): GZDoom из папки игры грузит мод в
+	// Проверка скриптов мода в UDB (ZT/workbench-plan.md §6, «движок как компилятор»): движок из папки игры грузит мод в
 	// порядке ZeroTolerance.bat, но вместо собранного pk3 — папку src/ рабочей копии, с -norun: без ошибок он выходит сам
-	// (~7 с), при ошибке ZScript/DECORATE пишет «Script error, "<ресурс>/:<путь>" line N:» в лог и ждёт в окне Fatal Error —
-	// плагин читает лог, закрывает GZDoom и показывает ошибки в редакторе скриптов (клик — строка в файле). Ini игры не
-	// трогается: GZDoom получает временную копию.
+	// (GZDoom ~7 с, UZDoom ~4 с), при ошибке ZScript/DECORATE пишет «Script error, "<ресурс>/:<путь>" line N:» и ждёт в окне
+	// Fatal Error — плагин читает вывод, закрывает игру и показывает ошибки в редакторе скриптов (клик — строка в файле).
+	// GZDoom пишет вывод в лог (+logfile), UZDoom — в stdout (ZT/uzdoom-plan.md §1.6). Движок — выбранный (ZT → Движок) или
+	// оба по опции. Ini игры не трогается: движок получает временную копию.
 	public partial class BuilderPlug
 	{
 		#region ================== Variables
@@ -39,7 +40,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 		[BeginAction("ztcheckscripts")]
 		private void CheckScriptsAction()
 		{
-			string msg = CheckScripts(null);
+			string msg = CheckScripts(null, null);
 			if(msg != null) General.Interface.DisplayStatus(StatusType.Info, "ZT: " + msg);
 		}
 
@@ -49,24 +50,40 @@ namespace CodeImp.DoomBuilder.ZTProject
 			public string Summary;
 			public List<CompilerError> Errors = new List<CompilerError>();
 			public string Log = "";
+			public List<string> Engines = new List<string>();
 		}
 
-		// Запустить проверку в фоне; done — по завершении в потоке интерфейса (null — показать итог как обычно).
-		// Возвращает строку для строки состояния или null, если проверка запущена.
-		internal string CheckScripts(Action<CheckResult> done)
+		// Запустить проверку в фоне; engine — gzdoom / uzdoom / both (null — выбранный движок или оба по опции); done — по
+		// завершении в потоке интерфейса (null — показать итог как обычно). Возвращает строку для строки состояния или null,
+		// если проверка запущена.
+		internal string CheckScripts(string engine, Action<CheckResult> done)
 		{
 			if(checking) return "проверка уже идёт";
 			string dir = ProjectDir;
 			if(!ProjectMap.IsProjectDir(dir)) return "папка проекта не выбрана";
-			string gz = GzdoomDir();
-			if(gz == null || !File.Exists(Path.Combine(gz, "gzdoom.exe"))) return "нет gzdoom.exe в папке GZDoom";
-			List<string> args;
-			try { args = LaunchArgs(gz, Path.Combine(dir, "src")); }
-			catch(Exception ex) { return ex.Message; }
+			List<EngineProfile> engines;
+			try { engines = EnginesFor(engine); }
+			catch(ArgumentException ex) { return ex.Message; }
+			string src = Path.Combine(dir, "src");
+			var runs = new List<KeyValuePair<EngineProfile, KeyValuePair<string, List<string>>>>();
+			foreach(EngineProfile e in engines)
+			{
+				string gz = EngineDir(e, true);
+				if(gz == null || !File.Exists(Path.Combine(gz, e.Exe))) return "нет " + e.Exe + " в папке " + e.Title + " (ZT → Движок)";
+				List<string> args;
+				try { args = LaunchArgs(e, gz, src); }
+				catch(Exception ex) { return ex.Message; }
+				runs.Add(new KeyValuePair<EngineProfile, KeyValuePair<string, List<string>>>(e, new KeyValuePair<string, List<string>>(gz, args)));
+			}
 
 			checking = true;
-			General.Interface.DisplayStatus(StatusType.Busy, "ZT: проверка скриптов мода в GZDoom…");
-			Task.Run(() => RunCheck(gz, args, Path.Combine(dir, "src"))).ContinueWith(t =>
+			string names = string.Join(" и ", engines.Select(e => e.Title));
+			General.Interface.DisplayStatus(StatusType.Busy, "ZT: проверка скриптов мода в " + names + "…");
+			Task.Run(() =>
+			{
+				List<CheckResult> rs = runs.Select(r => RunCheck(r.Key, r.Value.Key, r.Value.Value, src)).ToList();
+				return Merge(rs, engines);
+			}).ContinueWith(t =>
 			{
 				General.MainWindow.BeginInvoke((MethodInvoker)delegate
 				{
@@ -77,6 +94,21 @@ namespace CodeImp.DoomBuilder.ZTProject
 				});
 			});
 			return null;
+		}
+
+		// Итоги по движкам — в один: у двух движков ошибки помечены движком, сводка — по каждому
+		private static CheckResult Merge(List<CheckResult> rs, List<EngineProfile> engines)
+		{
+			if(rs.Count == 1) return rs[0];
+			CheckResult m = new CheckResult { Ok = rs.All(r => r.Ok), Engines = engines.Select(e => e.Id).ToList() };
+			m.Summary = string.Join("; ", rs.Select((r, i) => engines[i].Title + " — " + r.Summary));
+			for(int i = 0; i < rs.Count; i++)
+			{
+				foreach(CompilerError e in rs[i].Errors)
+					m.Errors.Add(new CompilerError("[" + engines[i].Title + "] " + e.description, e.filename, e.linenumber));
+				m.Log += "===== " + engines[i].Title + " =====\n" + rs[i].Log + "\n";
+			}
+			return m;
 		}
 
 		internal void ShowCheckPublic(CheckResult r) { ShowCheck(r); }
@@ -96,16 +128,25 @@ namespace CodeImp.DoomBuilder.ZTProject
 
 		#endregion
 
-		#region ================== GZDoom
+		#region ================== Engine run
 
-		// Аргументы запуска мода из ZeroTolerance.bat: всё после gzdoom.exe, собранный pk3 — заменить папкой src/
-		private static List<string> LaunchArgs(string gz, string src)
+		// Аргументы запуска мода из ZeroTolerance.bat папки движка: всё после exe (строка с exe этого движка, иначе — любого из
+		// двух: порядок модов один), собранный pk3 — заменить папкой src/
+		private static List<string> LaunchArgs(EngineProfile e, string gz, string src)
 		{
 			string bat = Path.Combine(gz, LAUNCHER);
-			if(!File.Exists(bat)) throw new InvalidOperationException("нет " + LAUNCHER + " в папке GZDoom — неизвестен порядок загрузки мода");
-			string line = File.ReadAllLines(bat).FirstOrDefault(l => l.IndexOf("gzdoom.exe", StringComparison.OrdinalIgnoreCase) >= 0);
-			if(line == null) throw new InvalidOperationException("в " + LAUNCHER + " нет строки запуска gzdoom.exe");
-			List<string> tokens = SplitCommand(line.Substring(line.IndexOf("gzdoom.exe", StringComparison.OrdinalIgnoreCase) + "gzdoom.exe".Length));
+			if(!File.Exists(bat)) throw new InvalidOperationException("нет " + LAUNCHER + " в папке " + e.Title + " — неизвестен порядок загрузки мода");
+			string[] lines = File.ReadAllLines(bat);
+			string exe = e.Exe;
+			string line = lines.FirstOrDefault(l => l.IndexOf(exe, StringComparison.OrdinalIgnoreCase) >= 0);
+			if(line == null)
+				foreach(EngineProfile other in ENGINES)
+				{
+					line = lines.FirstOrDefault(l => l.IndexOf(other.Exe, StringComparison.OrdinalIgnoreCase) >= 0);
+					if(line != null) { exe = other.Exe; break; }
+				}
+			if(line == null) throw new InvalidOperationException("в " + LAUNCHER + " нет строки запуска " + e.Exe);
+			List<string> tokens = SplitCommand(line.Substring(line.IndexOf(exe, StringComparison.OrdinalIgnoreCase) + exe.Length));
 			List<string> args = new List<string>();
 			foreach(string tk in tokens)
 			{
@@ -117,47 +158,79 @@ namespace CodeImp.DoomBuilder.ZTProject
 			return args;
 		}
 
-		private CheckResult RunCheck(string gz, List<string> modargs, string src)
+		private CheckResult RunCheck(EngineProfile e, string gz, List<string> modargs, string src)
 		{
 			string tmp = Path.Combine(Path.GetTempPath(), "ZTWorkbench-check");
 			Directory.CreateDirectory(tmp);
-			string ini = Path.Combine(tmp, "check.ini"), log = Path.Combine(tmp, "check.log");
-			string gameini = Path.Combine(gz, "GZDoom_portable.ini");
+			string ini = Path.Combine(tmp, "check-" + e.Id + ".ini"), log = Path.Combine(tmp, "check-" + e.Id + ".log");
+			string gameini = Path.Combine(gz, e.Ini);
 			if(File.Exists(gameini)) File.Copy(gameini, ini, true);
 			if(File.Exists(log)) File.Delete(log);
 
 			List<string> args = new List<string> { "-config", ini };
 			args.AddRange(modargs);
-			args.AddRange(new[] { "-norun", "-nosound", "+logfile", log });
-			// Через скрытую консоль cmd: GZDoom без консоли у родителя открывает свою и после -norun ждёт «Press any key to
-			// exit»; к консоли cmd он подключается и выходит сам. На экране ничего не появляется.
-			string gzexe = Path.Combine(gz, "gzdoom.exe");
-			ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"\"" + gzexe + "\" " + string.Join(" ", args.Select(QuoteArg)) + "\"")
+			args.AddRange(new[] { "-norun", "-nosound" });
+			string exe = Path.Combine(gz, e.Exe);
+			ProcessStartInfo psi;
+			StringBuilder stdout = null;
+			if(e.ConsoleToStdout)
 			{
-				WorkingDirectory = gz, UseShellExecute = false, CreateNoWindow = true
+				// UZDoom: вывод — из stdout; без консоли у родителя он после -norun выходит сам (код 1337)
+				stdout = new StringBuilder();
+				psi = new ProcessStartInfo(exe, string.Join(" ", args.Select(QuoteArg)))
+				{
+					WorkingDirectory = gz, UseShellExecute = false, CreateNoWindow = true,
+					RedirectStandardOutput = true, RedirectStandardError = true,
+					StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+				};
+			}
+			else
+			{
+				// GZDoom — через скрытую консоль cmd: без консоли у родителя он открывает свою и после -norun ждёт «Press any key
+				// to exit»; к консоли cmd он подключается и выходит сам. На экране ничего не появляется.
+				args.AddRange(new[] { "+logfile", log });
+				psi = new ProcessStartInfo("cmd.exe", "/c \"\"" + exe + "\" " + string.Join(" ", args.Select(QuoteArg)) + "\"")
+				{
+					WorkingDirectory = gz, UseShellExecute = false, CreateNoWindow = true
+				};
+			}
+			Func<string> output = () =>
+			{
+				if(stdout == null) return ReadLog(log);
+				lock(stdout) return stdout.ToString();
 			};
 			DateTime start = DateTime.Now;
-			CheckResult r = new CheckResult();
+			CheckResult r = new CheckResult { Engines = new List<string> { e.Id } };
 			using(Process p = Process.Start(psi))
 			{
+				if(stdout != null)
+				{
+					DataReceivedEventHandler h = (s, a) => { if(a.Data != null) lock(stdout) stdout.Append(a.Data).Append('\n'); };
+					p.OutputDataReceived += h;
+					p.ErrorDataReceived += h;
+					p.BeginOutputReadLine();
+					p.BeginErrorReadLine();
+				}
 				bool failed = false;
 				while(!p.WaitForExit(250))
 				{
-					if(ReadLog(log).Contains("Script error") || DateTime.Now - start > TimeSpan.FromSeconds(180))
+					if(output().Contains("Script error") || DateTime.Now - start > TimeSpan.FromSeconds(180))
 					{
 						failed = true;
-						Thread.Sleep(700);          // дописать лог до конца
-						KillTree(p.Id);       // cmd и GZDoom под ним
+						Thread.Sleep(700);          // дописать текст ошибки до конца
+						KillTree(p.Id);       // cmd и движок под ним
 						p.WaitForExit(5000);
 						break;
 					}
 				}
-				r.Log = ReadLog(log);
+				if(!failed) p.WaitForExit();      // дочитать stdout до конца
+				r.Log = output();
+				if(stdout != null) File.WriteAllText(log, r.Log, Encoding.UTF8);
 				r.Errors = ParseErrors(r.Log, src);
 				int seconds = (int)(DateTime.Now - start).TotalSeconds;
 				if(r.Errors.Count > 0) r.Summary = "скрипты мода: ошибок " + r.Errors.Count + " (" + seconds + " с)";
-				else if(failed) r.Summary = "GZDoom не закончил загрузку за 3 минуты — см. " + log;
-				else if(p.ExitCode != 0 && p.ExitCode != 1337) r.Summary = "GZDoom вышел с кодом " + p.ExitCode + " — см. " + log;
+				else if(failed) r.Summary = e.Title + " не закончил загрузку за 3 минуты — см. " + log;
+				else if(p.ExitCode != 0 && p.ExitCode != 1337) r.Summary = e.Title + " вышел с кодом " + p.ExitCode + " — см. " + log;
 				else { r.Ok = true; r.Summary = "скрипты мода: ошибок нет (" + seconds + " с)"; }
 			}
 			return r;

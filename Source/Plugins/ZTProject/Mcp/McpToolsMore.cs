@@ -77,17 +77,18 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			tools.Add(new Tool
 			{
 				Name = "zt_check_scripts", OwnThread = true,
-				Description = "Плагин ZT: проверить скрипты мода (ZScript, DECORATE…) в GZDoom: мод грузится в порядке ZeroTolerance.bat, " +
-				              "но с папкой src/ рабочей копии вместо собранного pk3 (-norun, ~7 с без ошибок). Ошибки — с файлом и строкой; " +
-				              "они же показываются в редакторе скриптов UDB.",
-				Schema = Schema("show", "boolean", "показать ошибки в UDB (по умолчанию да)"),
+				Description = "Плагин ZT: проверить скрипты мода (ZScript, DECORATE…) в движке игры: мод грузится в порядке ZeroTolerance.bat, " +
+				              "но с папкой src/ рабочей копии вместо собранного pk3 (-norun; без ошибок GZDoom ~7 с, UZDoom ~4 с). Ошибки — с " +
+				              "файлом и строкой (у двух движков — с пометкой [GZDoom]/[UZDoom]); они же показываются в редакторе скриптов UDB.",
+				Schema = Schema("show", "boolean", "показать ошибки в UDB (по умолчанию да)",
+				                "engine", "string", "gzdoom | uzdoom | both; по умолчанию — выбранный в UDB (или оба по опции, zt_engine)"),
 				Run = a =>
 				{
 					bool show = Bool(a, "show", true);
 					ManualResetEvent done = new ManualResetEvent(false);
 					BuilderPlug.CheckResult result = null;
 					bool timedout;
-					string started = (string)McpServer.OnUi(() => plug.CheckScripts(r =>
+					string started = (string)McpServer.OnUi(() => plug.CheckScripts(Str(a, "engine"), r =>
 					{
 						result = r;
 						if(show) plug.ShowCheckPublic(r);
@@ -98,7 +99,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 					if(!done.WaitOne(240000)) return ToolResult.Error("проверка не закончилась за 4 минуты");
 					return ToolResult.Json(new Dictionary<string, object>
 					{
-						{ "ok", result.Ok }, { "summary", result.Summary },
+						{ "ok", result.Ok }, { "summary", result.Summary }, { "engines", result.Engines },
 						{ "errors", result.Errors.Select(e => (object)new Dictionary<string, object> { { "file", e.filename }, { "line", e.linenumber + 1 }, { "text", e.description } }).ToList() }
 					});
 				}
@@ -265,12 +266,13 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				return err == null ? ToolResult.Text("выбрано в панели; итог — chat_log") : ToolResult.Error(err);
 			});
 
-			Add("zt_test_map", "Плагин ZT: тест открытой карты в игре — GZDoom в порядке ZeroTolerance.bat, src/ вместо собранного pk3, " +
-			    "карта из UDB со скомпилированными скриптами. Игра открывается на экране пользователя. В ответе — лог GZDoom.",
-			    Schema(), true, a =>
+			Add("zt_test_map", "Плагин ZT: тест открытой карты в игре — движок в порядке ZeroTolerance.bat, src/ вместо собранного pk3, " +
+			    "карта из UDB со скомпилированными скриптами. Игра открывается на экране пользователя. В ответе — лог движка (у UZDoom — " +
+			    "его вывод в stdout, дописывается, пока игра идёт).",
+			    Schema("engine", "string", "gzdoom | uzdoom; по умолчанию — выбранный в UDB"), true, a =>
 			{
 				string log;
-				string err = plug.TestMap(out log);
+				string err = plug.TestMap(Str(a, "engine"), out log);
 				return err != null ? ToolResult.Error(err) : ToolResult.Json(new Dictionary<string, object> { { "started", true }, { "log", log } });
 			});
 

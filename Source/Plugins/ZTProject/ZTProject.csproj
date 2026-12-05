@@ -43,6 +43,7 @@
     <Compile Include="BuilderPlug.BuildDelta.cs" />
     <Compile Include="BuilderPlug.Chat.cs" />
     <Compile Include="BuilderPlug.Ci.cs" />
+    <Compile Include="BuilderPlug.Engine.cs" />
     <Compile Include="Chat\ChatList.cs" />
     <Compile Include="Chat\ChatPanel.cs" />
     <Compile Include="Chat\ChatSession.cs" />
@@ -81,6 +82,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Resources\Actions.cfg" />
     <EmbeddedResource Include="Resources\ci.sh" />
+    <EmbeddedResource Include="Resources\uzdoom.sh" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Core\Builder.csproj">

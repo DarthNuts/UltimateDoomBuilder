@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using CodeImp.DoomBuilder.Actions;
@@ -17,9 +18,9 @@ using CodeImp.DoomBuilder.ZT;
 namespace CodeImp.DoomBuilder.ZTProject
 {
 	// Тест карты в игре по порядку загрузки мода (ZT/workbench-plan.md, этап 6): карта из UDB (со скомпилированными
-	// скриптами) — во временный WAD, GZDoom — с аргументами ZeroTolerance.bat, где собранный pk3 заменён папкой src/
-	// рабочей копии, тестовый WAD — последним (перекрывает карту из ZeroTolerance.wad). Правки src/ проверяются в игре без
-	// сборки pk3. Встроенный Test Map UDB (F9) остаётся как был — с ресурсами игровой конфигурации.
+	// скриптами) — во временный WAD, движок (выбранный в ZT → Движок) — с аргументами ZeroTolerance.bat, где собранный pk3
+	// заменён папкой src/ рабочей копии, тестовый WAD — последним (перекрывает карту из ZeroTolerance.wad). Правки src/
+	// проверяются в игре без сборки pk3. Встроенный Test Map UDB (F9) — с ресурсами игровой конфигурации движка.
 	public partial class BuilderPlug
 	{
 		#region ================== Action
@@ -31,17 +32,20 @@ namespace CodeImp.DoomBuilder.ZTProject
 			if(msg != null) General.Interface.DisplayStatus(StatusType.Warning, "ZT: " + msg);
 		}
 
-		// null — игра запущена; иначе — почему нет. log — куда GZDoom пишет лог (для проверки агентом).
-		internal string TestMap() { string log; return TestMap(out log); }
+		// null — игра запущена; иначе — почему нет. log — куда движок пишет лог (для проверки агентом).
+		internal string TestMap() { string log; return TestMap(null, out log); }
 
-		internal string TestMap(out string log)
+		internal string TestMap(string engine, out string log)
 		{
 			log = null;
 			if(General.Map == null || current == null) return "открыта не карта проекта";
-			string gz = GzdoomDir();
-			if(gz == null || !File.Exists(Path.Combine(gz, "gzdoom.exe"))) return "нет gzdoom.exe в папке GZDoom";
+			EngineProfile e;
+			try { e = EngineFor(engine); }
+			catch(ArgumentException ex) { return ex.Message; }
+			string gz = EngineDir(e, true);
+			if(gz == null || !File.Exists(Path.Combine(gz, e.Exe))) return "нет " + e.Exe + " в папке " + e.Title + " (ZT → Движок)";
 			List<string> modargs;
-			try { modargs = LaunchArgs(gz, Path.Combine(current.ProjectDir, "src")); }
+			try { modargs = LaunchArgs(e, gz, Path.Combine(current.ProjectDir, "src")); }
 			catch(Exception ex) { return ex.Message; }
 
 			// Карта — во временный WAD, как у Test Map UDB (скрипты компилируются; ошибки — в редакторе скриптов)
@@ -63,17 +67,37 @@ namespace CodeImp.DoomBuilder.ZTProject
 				return "ошибки в скриптах карты — тест не запущен";
 			}
 
-			List<string> args = new List<string>(modargs) { "-file", wad, "+map", current.MapName, "+logfile", log };
-			ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(gz, "gzdoom.exe"), string.Join(" ", args.Select(QuoteArg)))
+			List<string> args = new List<string>(modargs) { "-file", wad, "+map", current.MapName };
+			if(!e.ConsoleToStdout) args.AddRange(new[] { "+logfile", log });
+			ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(gz, e.Exe), string.Join(" ", args.Select(QuoteArg)))
 			{
-				WorkingDirectory = gz, UseShellExecute = true
+				WorkingDirectory = gz, UseShellExecute = !e.ConsoleToStdout
 			};
+			StreamWriter writer = null;
+			if(e.ConsoleToStdout)
+			{
+				// UZDoom: лог — его stdout в файл (+logfile UZDoom пишет только в рабочую папку, то есть в папку игры)
+				psi.RedirectStandardOutput = true;
+				psi.RedirectStandardError = true;
+				psi.StandardOutputEncoding = Encoding.UTF8;
+				psi.StandardErrorEncoding = Encoding.UTF8;
+				writer = new StreamWriter(new FileStream(log, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete), new UTF8Encoding(false)) { AutoFlush = true };
+			}
 			Process p = Process.Start(psi);
-			General.WriteLogLine("ZT: тест карты " + current.MapName + ": gzdoom.exe " + psi.Arguments);
-			General.Interface.DisplayStatus(StatusType.Info, "ZT: тест карты " + current.MapName + " — порядок мода, src/ вместо pk3");
+			if(writer != null)
+			{
+				DataReceivedEventHandler h = (s, a) => { if(a.Data != null) lock(writer) writer.WriteLine(a.Data); };
+				p.OutputDataReceived += h;
+				p.ErrorDataReceived += h;
+				p.BeginOutputReadLine();
+				p.BeginErrorReadLine();
+			}
+			General.WriteLogLine("ZT: тест карты " + current.MapName + ": " + e.Exe + " " + psi.Arguments);
+			General.Interface.DisplayStatus(StatusType.Info, "ZT: тест карты " + current.MapName + " в " + e.Title + " — порядок мода, src/ вместо pk3");
 			Task.Run(() =>
 			{
 				try { p.WaitForExit(); } catch(Exception) { }
+				if(writer != null) lock(writer) writer.Dispose();
 				try { File.Delete(wad); } catch(Exception) { }
 			});
 			return null;
