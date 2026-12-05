@@ -3,8 +3,9 @@
 # ZT/setup/Add-Designer.ps1, он сам кладёт сюда этот файл, ключ дизайнера и хук.
 #   bash add-designer.sh <ключ дизайнера .pub> [ветка-основа, по умолчанию main]
 # Делает: новый хук post-receive (если лежит рядом), ветку design от основы, пользователя design (вход только по
-# ключу, группа zt), его папку игры для проверок (~/gzdoom), рабочую копию ~/projects/ZeroTolerance на ветке design с
-# путями машины. В конце печатает код подключения для ZT-Setup дизайнера: «ZT design@<IP> <отпечаток ключа машины>».
+# ключу, группа zt), его папку игры для проверок (~/gzdoom — и для GZDoom, и для UZDoom), рабочую копию
+# ~/projects/ZeroTolerance на ветке design с путями машины. UZDoom ставит плагин UDB дизайнера сам, в его ~/.zt/uzdoom
+# (ZT/uzdoom-plan.md §3). В конце печатает код подключения для ZT-Setup дизайнера: «ZT design@<IP> <отпечаток ключа машины>».
 # Повторный запуск безопасен: сделанное пропускается, новый ключ дописывается.
 set -euo pipefail
 KEYFILE="${1:?нужен файл ключа дизайнера .pub}"
@@ -56,6 +57,16 @@ for f in ZeroTolerance.bat GZDoom_portable.ini; do
 done
 sed -i "s#/home/dev/#$H/#g" "$G/GZDoom_portable.ini"
 chown -h "$U:$U" "$G"/*
+
+# 4б) программы машины для проверок и отладки в UZDoom (экран Xvfb, клавиши, снимок) — общие, ставит root
+miss=""
+for c in Xvfb xdotool ffmpeg ss; do command -v "$c" > /dev/null || miss="$miss $c"; done
+if [ -n "$miss" ]; then
+  echo "! нет программ:$miss — проверки, снимки и отладка в UZDoom на машине без них не пойдут"
+  echo "  поставить: apt-get install -y xvfb xdotool ffmpeg iproute2"
+else
+  echo "= Xvfb, xdotool, ffmpeg на месте (проверки и отладка в UZDoom)"
+fi
 
 # 5) рабочая копия дизайнера на ветке design (её же правит его Claude) и пути машины
 runuser -l "$U" -c 'bash -s' <<'EOS'

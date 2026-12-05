@@ -46,12 +46,13 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			           "port", "integer", "attach: порт отладчика",
 			           "fullscreen", "boolean", "launch: полный экран (по умолчанию окно)",
 			           "backend", "string", "local launch: opengl (по умолчанию — окно снимается и под другими окнами) | vulkan | ini",
-			           "target", "string", "local (этот ПК, по умолчанию) | remote (ИИ-машина)",
+			           "target", "string", "local (этот ПК; по умолчанию) | remote (ИИ-машина; по умолчанию из чата UDB — там local только с «Разрешить» человека в UDB)",
 			           "wad", "string", "remote launch: WAD карт рабочей копии — auto (собрать, если wad-src новее; по умолчанию) | yes | no",
 			           "full_gfx", "boolean", "remote launch: графика из ini владельца (по умолчанию облегчённая — без видеокарты карта грузится быстрее)"),
 			    a =>
 			    {
-				    string target = (Str(a, "target") ?? "local").ToLowerInvariant();
+				    bool chat = McpTools.FromChat;
+				    string target = (Str(a, "target") ?? (chat ? "remote" : "local")).ToLowerInvariant();
 				    if(target != "local" && target != "remote") return ToolResult.Error("target — local или remote");
 				    string map = Str(a, "map");
 				    if(map != null && !System.Text.RegularExpressions.Regex.IsMatch(map, "^[A-Za-z0-9_]{1,8}$")) return ToolResult.Error("map — до 8 букв, цифр и _");
@@ -67,6 +68,16 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				    if(o.Args.Any(x => x.Any(char.IsControl))) return ToolResult.Error("args: управляющие символы нельзя");
 				    if(o.Mode != "launch" && o.Mode != "attach") return ToolResult.Error("mode — launch или attach");
 				    if(o.Backend != "opengl" && o.Backend != "vulkan" && o.Backend != "ini") return ToolResult.Error("backend — opengl, vulkan или ini");
+				    if(chat && target == "local")
+				    {
+					    // Claude из чата живёт на машине; игра на ПК человека — только с его согласия (план uzdoom §5)
+					    string what = o.Mode == "attach" ? "подключиться отладчиком к идущей игре UZDoom"
+					                                     : "запустить UZDoom под отладчиком, карта " + (o.Map ?? "— открытая в UDB");
+					    if(o.Args.Count > 0) what += "\nаргументы игры: " + string.Join(" ", o.Args);
+					    string denied = plug.AskHuman("ZT: игра под отладчиком", "ИИ из чата хочет на этом ПК:", what,
+					                                  "Обычно отладка из чата идёт на ИИ-машине (target remote).");
+					    if(denied != null) return ToolResult.Error(denied + " — игра на этом ПК не запущена; отладка на машине — target remote");
+				    }
 				    return ToolResult.Json(plug.WithDebugLock(() =>
 				    {
 					    BreakpointStore store = plug.Breakpoints;

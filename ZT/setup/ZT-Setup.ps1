@@ -2,12 +2,13 @@
 # Запуск: двойной щелчок по ZT-Setup.cmd рядом с Builder.exe. Запускать можно сколько угодно раз: сделанное пропускается,
 # ответы прошлого запуска помнятся (%LOCALAPPDATA%\ZTWorkbench\zt-setup.json).
 # Шаги: программы (Git, .NET 10, ssh) → ключ SSH → машина по коду подключения от владельца (с проверкой отпечатка) →
-# подпись правок → проект на ветке design → свой Claude на машине (установка и вход своей подпиской) → папка игры и
-# файл setup.json, по которому UDB при запуске сам берёт папку проекта и настраивает игровую конфигурацию.
+# подпись правок → проект на ветке design → свой Claude на машине (установка и вход своей подпиской) → папка игры,
+# по желанию папка UZDoom и файл setup.json, по которому UDB при запуске сам берёт папку проекта и настраивает игру.
 param(
 	[string]$Code,                                                  # код подключения: «ZT design@<IP> SHA256:…»
 	[string]$ProjectDir = 'C:\ZT\ZeroTolerance',                    # куда скачать проект
 	[string]$GameDir,                                               # папка игры (где gzdoom.exe); пусто — спросить
+	[string]$UzdoomDir,                                             # папка UZDoom (где uzdoom.exe), по желанию; пусто — спросить
 	[string]$KeyPath = (Join-Path $env:USERPROFILE '.ssh\zt_design'),
 	[string]$Branch = 'design',
 	[switch]$NoRemote                                               # для проверки: не трогать машину (git, Claude)
@@ -219,8 +220,38 @@ if ($missing.Count -gt 0) {
 }
 else { Ok "папка игры: $GameDir" }
 
-# Для UDB: при следующем запуске плагин ZT возьмёт папку проекта и папку игры и настроит игровую конфигурацию
-$setup = @{ projectdir = (Resolve-Path $ProjectDir).Path; gzdoomdir = $GameDir } | ConvertTo-Json
+# UZDoom — по желанию: второй движок для проверок и теста карты на этом ПК (ZT → Движок). Отладке из чата он не нужен:
+# игра под отладчиком идёт на машине. Ответ «нет» помнится — повторный запуск не спрашивает (папку можно дать -UzdoomDir)
+if (-not $UzdoomDir) { $UzdoomDir = $saved.uzdoom }
+if (-not $UzdoomDir -and -not $saved.uzdoomskip) {
+	Say 'UZDoom (по желанию) — второй движок: проверки мода и тест карты в нём на этом ПК. Для отладки из чата не нужен.'
+	Say 'Взять: https://github.com/UZDoom/UZDoom/releases — версия 5.0.3, архив для Windows, распаковать в свою папку.'
+	$UzdoomDir = (Read-Host '  Папка, где лежит uzdoom.exe (Enter — без UZDoom)').Trim().Trim('"')
+	if (-not $UzdoomDir) { $saved.uzdoomskip = $true; Save-State; Say 'без UZDoom (добавить потом — в UDB ZT → Движок: UZDoom, затем ZT → «Настроить игру по папке UZDoom…»)' }
+}
+if ($UzdoomDir) {
+	if (-not (Test-Path (Join-Path $UzdoomDir 'uzdoom.exe'))) {
+		Warn "В папке «$UzdoomDir» нет uzdoom.exe — UZDoom пропущен (запусти ZT-Setup ещё раз с верной папкой)."
+		$UzdoomDir = $null
+	}
+	else {
+		$UzdoomDir = (Resolve-Path $UzdoomDir).Path
+		$saved.uzdoom = $UzdoomDir; $saved.Remove('uzdoomskip'); Save-State
+		# моды, порядок загрузки и IWAD — те же, что у GZDoom: недостающие копируются из папки игры
+		$copied = @()
+		foreach ($f in ($files + @('doom2.wad', 'freedoom2.wad'))) {
+			$src = Join-Path $GameDir $f
+			if ((Test-Path $src) -and -not (Test-Path (Join-Path $UzdoomDir $f))) { Copy-Item $src $UzdoomDir; $copied += $f }
+		}
+		if ($copied.Count -gt 0) { Say ('скопировано из папки игры: ' + ($copied -join ', ')) }
+		Ok "папка UZDoom: $UzdoomDir"
+	}
+}
+
+# Для UDB: при следующем запуске плагин ZT возьмёт папку проекта и папки игры и настроит игровые конфигурации
+$cfg = @{ projectdir = (Resolve-Path $ProjectDir).Path; gzdoomdir = $GameDir }
+if ($UzdoomDir) { $cfg.uzdoomdir = $UzdoomDir }
+$setup = $cfg | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $state 'setup.json'), $setup, $utf8)
 Ok 'UDB при следующем запуске сам возьмёт папку проекта и настроит игру'
 

@@ -43,6 +43,10 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 
 		public int Port { get; private set; }
 		public string Token { get; private set; }
+		// Токен чата UDB (Claude на машине через обратный порт): свой, чтобы инструменты знали, что вызов из чата (цель
+		// отладки по умолчанию — машина, игра на этом ПК — только с «Разрешить» в UDB). Выводится из основного: переживает
+		// перезапуск сервера, а основной по нему не восстановить
+		public string ChatToken { get; private set; }
 		public McpMode Mode { get; set; }
 		public string Url { get { return "http://127.0.0.1:" + Port + "/mcp"; } }
 		public bool Running { get { return running; } }
@@ -59,7 +63,14 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			this.tools = tools;
 			Port = port;
 			Token = token;
+			ChatToken = DeriveChatToken(token);
 			Mode = mode;
+		}
+
+		private static string DeriveChatToken(string token)
+		{
+			using(System.Security.Cryptography.SHA256 h = System.Security.Cryptography.SHA256.Create())
+				return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes("zt-chat:" + token))).Replace("-", "").ToLowerInvariant();
 		}
 
 		#endregion
@@ -238,7 +249,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			string origin = req.Header("Origin");
 			if(origin != null && !origin.StartsWith("http://127.0.0.1", StringComparison.Ordinal) &&
 			   !origin.StartsWith("http://localhost", StringComparison.Ordinal)) return 403;
-			if(req.Header("Authorization") != "Bearer " + Token)
+			string auth = req.Header("Authorization");
+			bool fromchat = auth == "Bearer " + ChatToken;
+			if(!fromchat && auth != "Bearer " + Token)
 			{
 				body = Encoding.UTF8.GetBytes("{\"error\":\"нужен заголовок Authorization: Bearer <токен из меню ZT → MCP>\"}");
 				return 401;
@@ -261,7 +274,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			{
 				Dictionary<string, object> m = item as Dictionary<string, object>;
 				if(m == null) { replies.Add(Error(null, -32600, "Invalid Request")); continue; }
-				object reply = Dispatch(m);
+				object reply = Dispatch(m, fromchat);
 				if(reply != null) replies.Add(reply);
 			}
 			if(replies.Count == 0) return 202;
@@ -269,7 +282,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			return 200;
 		}
 
-		private object Dispatch(Dictionary<string, object> m)
+		private object Dispatch(Dictionary<string, object> m, bool fromchat)
 		{
 			object id;
 			bool isrequest = m.TryGetValue("id", out id);
@@ -306,7 +319,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 						object no, ao;
 						string name = p.TryGetValue("name", out no) ? no as string : null;
 						Dictionary<string, object> args = p.TryGetValue("arguments", out ao) ? ao as Dictionary<string, object> : null;
-						ToolResult r = tools.Call(name, args ?? new Dictionary<string, object>(), Mode);
+						ToolResult r = tools.Call(name, args ?? new Dictionary<string, object>(), Mode, fromchat);
 						Action<string> called = Called;
 						if(called != null) called(name + " — " + DateTime.Now.ToString("HH:mm:ss"));
 						return Reply(id, r.ToJson());

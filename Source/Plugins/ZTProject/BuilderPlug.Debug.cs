@@ -495,12 +495,19 @@ namespace CodeImp.DoomBuilder.ZTProject
 			string mode = GameKeysMode;
 			if(mode == "allow") return null;
 			if(mode == "deny") return "клавиши в игре на этом ПК запрещены (ZT → Отладка ZScript → Клавиши в игре на этом ПК)";
+			string r = AskHuman("ZT: клавиши в игре", "ИИ хочет в окне UZDoom на этом ПК:", what, "Окно игры выйдет вперёд, клавиши уйдут только в него.");
+			return r == null ? null : r + " — клавиши не отправлены";
+		}
+
+		// Вопрос человеку окном в UDB (только для человека: ui_click его не нажимает); null — «Разрешить»
+		internal string AskHuman(string title, string header, string what, string note)
+		{
 			ManualResetEvent answered = new ManualResetEvent(false);
 			bool ok = false;
-			GameKeysForm form = null;
+			AskForm form = null;
 			Ui(() =>
 			{
-				form = new GameKeysForm(what);
+				form = new AskForm(title, header, what, note);
 				form.FormClosed += (s, a) => { ok = form.Allowed; answered.Set(); };
 				form.Show(General.MainWindow);
 				form.Activate();
@@ -508,9 +515,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 			if(!answered.WaitOne(120000))
 			{
 				Ui(() => { if(form != null && !form.IsDisposed) form.Close(); });
-				return "человек не ответил за 2 минуты — клавиши не отправлены";
+				return "человек не ответил за 2 минуты";
 			}
-			return ok ? null : "человек отклонил — клавиши не отправлены";
+			return ok ? null : "человек отклонил";
 		}
 
 		internal IntPtr GameWindowHandle()
@@ -525,14 +532,14 @@ namespace CodeImp.DoomBuilder.ZTProject
 		#endregion
 	}
 
-	// Окно «Claude хочет нажать клавиши в игре» — только для человека: ui_click по нему не работает (IHumanOnly)
-	internal sealed class GameKeysForm : Form, IHumanOnly
+	// Окно «ИИ хочет …» (клавиши в игре, игра под отладчиком) — только для человека: ui_click по нему не работает (IHumanOnly)
+	internal sealed class AskForm : Form, IHumanOnly
 	{
 		public bool Allowed;
 
-		public GameKeysForm(string what)
+		public AskForm(string title, string header, string what, string note)
 		{
-			Text = "ZT: клавиши в игре";
+			Text = title;
 			FormBorderStyle = FormBorderStyle.FixedDialog;
 			StartPosition = FormStartPosition.CenterParent;
 			MinimizeBox = MaximizeBox = false;
@@ -542,14 +549,14 @@ namespace CodeImp.DoomBuilder.ZTProject
 			Label l = new Label
 			{
 				AutoSize = false, Left = 12, Top = 12, Width = 460, Height = 20,
-				Text = "ИИ хочет в окне UZDoom на этом ПК:"
+				Text = header
 			};
 			TextBox t = new TextBox
 			{
 				Left = 12, Top = 34, Width = 460, Height = 90, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
 				Text = what.Replace("\n", "\r\n"), TabStop = false
 			};
-			Label l2 = new Label { AutoSize = false, Left = 12, Top = 128, Width = 460, Height = 20, Text = "Окно игры выйдет вперёд, клавиши уйдут только в него." };
+			Label l2 = new Label { AutoSize = false, Left = 12, Top = 128, Width = 460, Height = 20, Text = note };
 			Button yes = new Button { Text = "Разрешить", Left = 270, Top = 154, Width = 95, Enabled = false };
 			Button no = new Button { Text = "Отклонить", Left = 377, Top = 154, Width = 95, Enabled = false };
 			yes.Click += (s, a) => { Allowed = true; Close(); };

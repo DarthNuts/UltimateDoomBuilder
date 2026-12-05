@@ -65,7 +65,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			"ZT: run_action (например ztproject_ztget — «Получить»), undo/redo, zt_set_project, zt_open_map, zt_reload_map. " +
 			"Номера элементов и имена полей — как в TEXTMAP; значения — литералы TEXTMAP (строки в кавычках). " +
 			"Действие, открывшее модальное окно, продолжается в UDB: смотрите ui_windows и нажимайте кнопки ui_click. " +
-			"Отладка ZScript/DECORATE в UZDoom на ПК: dbg_start (точки сразу) → dbg_wait → dbg_stack / dbg_vars / dbg_eval → " +
+			"Отладка ZScript/DECORATE в UZDoom — на ПК (dbg_start target local) или на ИИ-машине (target remote, рабочая копия " +
+			"машины; из чата UDB — по умолчанию): dbg_start (точки сразу) → dbg_wait → dbg_stack / dbg_vars / dbg_eval → " +
 			"dbg_step / dbg_continue → dbg_stop.";
 
 		private static readonly Encoding Bytes = Encoding.GetEncoding(28591);
@@ -113,19 +114,41 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			return full;
 		}
 
-		// Инструменты только для чтения (чат: разрешены Claude заранее, без вопроса)
+		// Инструменты только для чтения
 		public IEnumerable<string> ReadOnlyNames() { return tools.Where(t => !t.Writes).Select(t => t.Name); }
 
-		public ToolResult Call(string name, Dictionary<string, object> args, McpMode mode)
+		// Чату UDB разрешены заранее, без вопроса Claude Code: чтение и отладка dbg_* (план uzdoom §5). Игра на машине — своя,
+		// в Xvfb (решение 8: без ограничений); игру на этом ПК dbg_start из чата запускает только после «Разрешить» в UDB,
+		// клавиши и консоль в ней — по опции «Клавиши в игре на этом ПК». Иначе каждый шаг и продолжение спрашивали бы
+		public IEnumerable<string> ChatAllowedNames()
+		{
+			return tools.Where(t => !t.Writes || t.Name.StartsWith("dbg_", StringComparison.Ordinal)).Select(t => t.Name);
+		}
+
+		// Вызов пришёл из чата UDB (токен чата): видно инструменту и в своём потоке, и в потоке интерфейса
+		[ThreadStatic] private static bool fromchat;
+		public static bool FromChat { get { return fromchat; } }
+
+		public ToolResult Call(string name, Dictionary<string, object> args, McpMode mode, bool chat = false)
 		{
 			Tool t = tools.FirstOrDefault(x => x.Name == name);
 			if(t == null) return ToolResult.Error("нет инструмента " + name);
 			if(t.Writes && mode != McpMode.ReadWrite) return ToolResult.Error("сервер в режиме «только чтение» (ZT → MCP-сервер)");
 			try
 			{
-				if(t.OwnThread) return t.Run(args);
+				if(t.OwnThread)
+				{
+					fromchat = chat;
+					try { return t.Run(args); }
+					finally { fromchat = false; }
+				}
 				bool timedout;
-				object r = McpServer.OnUi(() => t.Run(args), t.Timeout, out timedout);
+				object r = McpServer.OnUi(() =>
+				{
+					fromchat = chat;
+					try { return t.Run(args); }
+					finally { fromchat = false; }
+				}, t.Timeout, out timedout);
 				if(timedout) return ToolResult.Error("UDB не ответил за " + t.Timeout / 1000 + " с (занят или открыто модальное окно — ui_windows)");
 				return (ToolResult)r;
 			}

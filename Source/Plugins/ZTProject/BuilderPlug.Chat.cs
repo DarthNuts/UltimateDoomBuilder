@@ -143,7 +143,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			List<string> setupnotes = new List<string>();     // заметки подготовки машины — в ленту после её очистки
 			try
 			{
-				string setup = Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "bash -s" }), RemoteSetup(mcp.Token), 60000) ?? "";
+				string setup = Exec(ssh[0], ssh.Skip(1).Concat(new[] { host, "bash -s" }), RemoteSetup(mcp.ChatToken), 60000) ?? "";
 				System.Text.RegularExpressions.Match pm = System.Text.RegularExpressions.Regex.Match(setup, @"ZTPORT (\d+)");
 				chatremoteport = pm.Success ? int.Parse(pm.Groups[1].Value, CultureInfo.InvariantCulture) : (ChatPortSetting > 0 ? ChatPortSetting : 47391);
 				foreach(string line in setup.Split('\n')) if(line.StartsWith("ZTNOTE ", StringComparison.Ordinal)) setupnotes.Add(line.Substring(7).Trim());
@@ -420,7 +420,18 @@ namespace CodeImp.DoomBuilder.ZTProject
 			                      "открытая карта (map_info, get_elements, set_fields, render_2d…) и окна UDB. Правки файлов проекта коммить и " +
 			                      "отправляй по правилам проекта — владелец заберёт их кнопкой «Получить». Отдельные файлы для владельца " +
 			                      "(картинки, отчёты, логи — не файлы проекта) клади в папку ~/out под простыми латинскими именами: в панели " +
-			                      "появится кнопка скачать и открыть. Отвечай по-русски.";
+			                      "появится кнопка скачать и открыть. Движок игры выбирает пользователь в UDB: GZDoom или UZDoom (выбор — " +
+			                      "в ~/.zt/engine; check-zscript.py без --engine берёт его, --engine uzdoom — проверка в UZDoom). Отладка " +
+			                      "ZScript и DECORATE — инструменты udb dbg_*: dbg_start (из чата по умолчанию target remote: UZDoom на этой " +
+			                      "машине с твоей рабочей копией — src/ с незакоммиченными правками, WAD карт из wad-src) сразу с точками " +
+			                      "(breakpoints — файл src/... и строки, functions — Класс.Метод), затем dbg_wait, dbg_stack, dbg_vars, " +
+			                      "dbg_eval, dbg_step или dbg_continue; правка кода — и dbg_start заново; в конце dbg_stop. Игра: снимок — " +
+			                      "dbg_game_screenshot, клавиши — dbg_game_keys, консоль — dbg_game_console (поверх PDA и меню консоль не " +
+			                      "открывается — сначала клавиша {ESC}). Карта начинается с брифинга и сообщения PDA: листать — {ENTER}, " +
+			                      "PDA закрыть — {ESC}; в игру, стоящую на точке, клавиши не доходят. Точку в коде каждого тика (WorldTick) " +
+			                      "после осмотра убери (dbg_breakpoints) или дай ей счётчик — иначе игра останавливается каждый тик и до " +
+			                      "карты не доходит. target local — игра на ПК пользователя: только если он сам попросил, UDB спросит его. " +
+			                      "Отвечай по-русски.";
 			return "set -e\numask 077\nmkdir -p ~/.zt ~/out\n" +
 			       // порт обратного туннеля — свой у каждого пользователя машины (см. ChatPortSetting)
 			       "P=" + (ChatPortSetting > 0 ? ChatPortSetting.ToString(CultureInfo.InvariantCulture) : "") + "\n" +
@@ -453,7 +464,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 			       // режим — аргументом от панели (--permission-mode, на ходу — set_permission_mode); «Без вопросов» включается
 			       // только после подтверждения в панели, но разрешён заранее, иначе на ходу его не включить
 			       "  --permission-prompt-tool stdio --allow-dangerously-skip-permissions --mcp-config \"$HOME/.zt/udb-mcp.json\" --strict-mcp-config \\\n" +
-			       "  --allowedTools \"" + string.Join(",", mcptools.ReadOnlyNames().Select(n => "mcp__udb__" + n)) + "\" \\\n" +
+			       "  --allowedTools \"" + string.Join(",", mcptools.ChatAllowedNames().Select(n => "mcp__udb__" + n)) + "\" \\\n" +
 			       "  --append-system-prompt \"" + prompt + "\" \"$@\"\n" +
 			       "ZTEOF\n" +
 			       "chmod 700 ~/.zt/chat.sh\n" +
