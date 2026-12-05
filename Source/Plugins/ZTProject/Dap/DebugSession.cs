@@ -47,14 +47,21 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 	{
 		#region ================== Variables
 
-		public readonly string Target;           // local (remote — этап 4)
+		public readonly string Target;           // local — игра на этом ПК; remote — на ИИ-машине (туннель ssh)
 		public readonly string Mode;             // launch / attach
 		public readonly int Port;
-		public readonly string SrcDir;           // папка src/ проекта, где идёт игра
+		public readonly string SrcDir;           // папка src/ проекта, где идёт игра (remote — путь на машине)
 		public readonly DateTime Started = DateTime.Now;
 		public Process Game;                     // игра, запущенная нами (attach — null)
+		public bool GameOutput;                  // в вывод сеанса идёт stdout игры (наш запуск; на машине — хвост лога)
 		public string GameExe, GameArgs, MapName, TestWad, RunDir;
 		public string Archive;                   // как движок называет ресурс src/ (path модуля)
+		// remote: ssh и адрес машины, свой порт туннеля на ПК, процесс туннеля (он же несёт вывод игры), файлы src/ на машине
+		public List<string> Ssh;
+		public string Host;
+		public int LocalPort;
+		public Process Tunnel;
+		public Func<List<string>> ListFiles;
 		public DapClient Dap;
 		public List<Dictionary<string, object>> ExceptionFilters = new List<Dictionary<string, object>>();
 		public List<Dictionary<string, object>> Modules = new List<Dictionary<string, object>>();
@@ -81,6 +88,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 		private const int OUTMAX = 50000, OUTDROP = 10000;
 		private string partial = "";
 		private Dictionary<string, string> srcindex;     // путь внутри src/ в нижнем регистре -> настоящий
+		private DateTime indexed;
 
 		#endregion
 
@@ -102,7 +110,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 			Target = target;
 			Mode = mode;
 			Port = port;
-			SrcDir = Path.GetFullPath(srcdir).TrimEnd('\\', '/');
+			SrcDir = target == "remote" ? Norm(srcdir) : Path.GetFullPath(srcdir).TrimEnd('\\', '/');
 		}
 
 		public void Dispose()
@@ -375,6 +383,15 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 		private void BuildIndex()
 		{
 			Dictionary<string, string> d = new Dictionary<string, string>();
+			indexed = DateTime.UtcNow;
+			if(ListFiles != null)
+			{
+				// remote: файлы рабочей копии на машине (ssh); ошибка — прежний список
+				try { foreach(string rel in ListFiles()) d[rel.ToLowerInvariant()] = rel; }
+				catch(Exception) { if(srcindex != null) return; }
+				srcindex = d;
+				return;
+			}
 			if(Directory.Exists(SrcDir))
 				foreach(string f in Directory.EnumerateFiles(SrcDir, "*", SearchOption.AllDirectories))
 				{
@@ -391,7 +408,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 			string key = rel.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
 			string a;
 			if(srcindex.TryGetValue(key, out a)) return a;
-			BuildIndex();     // файл мог появиться после начала сеанса
+			// файл мог появиться после начала сеанса; на машине список — по ssh, не чаще раза в 3 с
+			if(ListFiles != null && (DateTime.UtcNow - indexed).TotalSeconds < 3) return null;
+			BuildIndex();
 			return srcindex.TryGetValue(key, out a) ? a : null;
 		}
 
@@ -464,6 +483,8 @@ namespace CodeImp.DoomBuilder.ZTProject.Dap
 				{ "projects", new List<object> { new Dictionary<string, object> { { "path", src }, { "archive", Archive } } } }
 			}, 60000);
 			WaitInitialized(5000);
+			// remote: список файлов src/ на машине — сейчас (ssh), а не на первой остановке
+			if(ListFiles != null && srcindex == null) BuildIndex();
 		}
 
 		public bool SrcLoaded { get { return Modules.Any(x => string.Equals(Norm(Convert.ToString(Get(x, "path"))), Norm(SrcDir), StringComparison.OrdinalIgnoreCase)); } }

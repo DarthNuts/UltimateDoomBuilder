@@ -45,6 +45,7 @@
     <Compile Include="BuilderPlug.Ci.cs" />
     <Compile Include="BuilderPlug.Engine.cs" />
     <Compile Include="BuilderPlug.Debug.cs" />
+    <Compile Include="BuilderPlug.DebugRemote.cs" />
     <Compile Include="Dap\BreakpointCondition.cs" />
     <Compile Include="Dap\DapClient.cs" />
     <Compile Include="Dap\DebugSession.cs" />
@@ -89,6 +90,7 @@
     <EmbeddedResource Include="Resources\Actions.cfg" />
     <EmbeddedResource Include="Resources\ci.sh" />
     <EmbeddedResource Include="Resources\uzdoom.sh" />
+    <EmbeddedResource Include="Resources\uzdbg.py" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Core\Builder.csproj">

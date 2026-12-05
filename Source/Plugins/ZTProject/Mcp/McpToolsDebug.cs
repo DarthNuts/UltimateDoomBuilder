@@ -25,12 +25,15 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 		private void RegisterDebug()
 		{
 			Dbg("dbg_start", true,
-			    "Отладка ZScript в UZDoom на этом ПК. launch (по умолчанию): UZDoom с модом в порядке ZeroTolerance.bat, src/ рабочей " +
-			    "копии вместо pk3, открытая в UDB карта проекта (со скомпилированными скриптами) или map, -debug, окно игры на экране " +
-			    "пользователя. attach: подключиться к уже идущей игре (vm_debug или -debug, порт по умолчанию 19021). Прежний сеанс " +
-			    "закрывается. Точки (breakpoints, functions) лучше задать здесь: игра ждёт на заставке, пока они ставятся, и только " +
-			    "потом грузит карту — срабатывают и точки в WorldLoaded/старте карты (остановки в коде заставки пропускаются сами). " +
-			    "Точки сохраняются между запусками. Игра не встаёт на паузу без фокуса. " +
+			    "Отладка ZScript в UZDoom. target local (по умолчанию) — на этом ПК: UZDoom с модом в порядке ZeroTolerance.bat, src/ " +
+			    "клона проекта на ПК вместо pk3, открытая в UDB карта проекта (со скомпилированными скриптами) или map, -debug, окно " +
+			    "игры на экране пользователя. target remote — на ИИ-машине: src/ и WAD карт рабочей копии пользователя машины " +
+			    "(~/projects/ZeroTolerance — то, что правит Claude там, с незакоммиченными правками; WAD — build-wad.py, если wad-src " +
+			    "новее), свой экран Xvfb, порт — туннелем ssh; запуск ~15–60 с, UZDoom ставится сам при первом запуске. " +
+			    "attach: подключиться к уже идущей игре (local — vm_debug или -debug, порт 19021; remote — к игре прежнего dbg_start " +
+			    "или -debug на машине). Прежний сеанс закрывается. Точки (breakpoints, functions) лучше задать здесь: игра ждёт на " +
+			    "заставке, пока они ставятся, и только потом грузит карту — срабатывают и точки в WorldLoaded/старте карты (остановки " +
+			    "в коде заставки пропускаются сами). Точки сохраняются между запусками. Игра не встаёт на паузу без фокуса. " +
 			    "Движок без JIT: ZScript медленнее. Дальше: dbg_wait → dbg_stack / dbg_vars / dbg_eval → dbg_step / dbg_continue.",
 			    Schema("mode", "string", "launch | attach",
 			           "map", "string", "карта (по умолчанию — открытая в UDB карта проекта)",
@@ -42,20 +45,26 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			           "args", "string[]", "доп. аргументы игры, например [\"+give\", \"all\"]",
 			           "port", "integer", "attach: порт отладчика",
 			           "fullscreen", "boolean", "launch: полный экран (по умолчанию окно)",
-			           "backend", "string", "launch: opengl (по умолчанию — окно снимается и под другими окнами) | vulkan | ini",
-			           "target", "string", "local (remote — на машине, позже)"),
+			           "backend", "string", "local launch: opengl (по умолчанию — окно снимается и под другими окнами) | vulkan | ini",
+			           "target", "string", "local (этот ПК, по умолчанию) | remote (ИИ-машина)",
+			           "wad", "string", "remote launch: WAD карт рабочей копии — auto (собрать, если wad-src новее; по умолчанию) | yes | no",
+			           "full_gfx", "boolean", "remote launch: графика из ini владельца (по умолчанию облегчённая — без видеокарты карта грузится быстрее)"),
 			    a =>
 			    {
-				    string target = Str(a, "target") ?? "local";
-				    if(target != "local") return ToolResult.Error("target " + target + ": отладка на машине — следующий этап; сейчас только local");
+				    string target = (Str(a, "target") ?? "local").ToLowerInvariant();
+				    if(target != "local" && target != "remote") return ToolResult.Error("target — local или remote");
 				    string map = Str(a, "map");
 				    if(map != null && !System.Text.RegularExpressions.Regex.IsMatch(map, "^[A-Za-z0-9_]{1,8}$")) return ToolResult.Error("map — до 8 букв, цифр и _");
 				    BuilderPlug.DebugStartOptions o = new BuilderPlug.DebugStartOptions
 				    {
 					    Mode = (Str(a, "mode") ?? "launch").ToLowerInvariant(), Map = Str(a, "map"), Skill = Int(a, "skill", -1),
 					    Port = Int(a, "port", 0), Fullscreen = Bool(a, "fullscreen", false),
-					    Backend = (Str(a, "backend") ?? "opengl").ToLowerInvariant(), Args = Strs(a, "args") ?? new List<string>()
+					    Backend = (Str(a, "backend") ?? "opengl").ToLowerInvariant(), Args = Strs(a, "args") ?? new List<string>(),
+					    Target = target, Wad = (Str(a, "wad") ?? "auto").ToLowerInvariant(), FullGfx = Bool(a, "full_gfx", false)
 				    };
+				    if(target == "remote") o.WaitMs = 240000;
+				    if(o.Wad != "auto" && o.Wad != "yes" && o.Wad != "no") return ToolResult.Error("wad — auto, yes или no");
+				    if(o.Args.Any(x => x.Any(char.IsControl))) return ToolResult.Error("args: управляющие символы нельзя");
 				    if(o.Mode != "launch" && o.Mode != "attach") return ToolResult.Error("mode — launch или attach");
 				    if(o.Backend != "opengl" && o.Backend != "vulkan" && o.Backend != "ini") return ToolResult.Error("backend — opengl, vulkan или ini");
 				    return ToolResult.Json(plug.WithDebugLock(() =>
@@ -64,7 +73,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 					    lock(store)
 					    {
 						    if(Bool(a, "clear_breakpoints", false)) { store.Lines.Clear(); store.Functions.Clear(); }
-						    StoreBreakpoints(a, store);
+						    StoreBreakpoints(a, store, target == "remote");
 					    }
 					    return plug.DebugStart(o);
 				    }));
@@ -285,12 +294,16 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			    Schema("keep_game", "boolean", "оставить игру открытой"), a => ToolResult.Text(plug.DebugStop(Bool(a, "keep_game", false))));
 
 			Dbg("dbg_game_screenshot", false,
-			    "Снимок окна игры UZDoom на этом ПК (PNG): PrintWindow (OpenGL — и под другими окнами; Vulkan — только если окно " +
-			    "игры впереди и не перекрыто: тогда копия его места на экране). Чужие окна пользователя не снимаются.",
+			    "Снимок игры UZDoom (PNG). На этом ПК — окно игры: PrintWindow (OpenGL — и под другими окнами; Vulkan — только если " +
+			    "окно игры впереди и не перекрыто: тогда копия его места на экране; чужие окна пользователя не снимаются). На машине " +
+			    "(target remote) — экран Xvfb игры; на точке — последний кадр.",
 			    Schema("save_to", "string", "сохранить PNG (временная папка или ZTWorkbench)"), a =>
 			{
 				string how;
-				byte[] png = GameWindow.Capture(plug.GameWindowHandle(), out how);
+				DebugSession rs = plug.CurrentDebug;
+				byte[] png;
+				if(rs != null && !rs.Ended && rs.Target == "remote") { png = BuilderPlug.RemoteShot(rs); how = "экран Xvfb игры на машине"; }
+				else png = GameWindow.Capture(plug.GameWindowHandle(), out how);
 				ToolResult r = new ToolResult();
 				string path = Str(a, "save_to");
 				if(!string.IsNullOrEmpty(path)) { File.WriteAllBytes(SafeOut(path), png); r.Content.Add(ToolResult.TextItem("сохранено: " + path)); }
@@ -300,13 +313,15 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			});
 
 			Dbg("dbg_game_keys", true,
-			    "Нажать клавиши в окне UZDoom на этом ПК: «{DOWN}{ENTER}», «{W 800}» — держать W 800 мс, «{F1}», простые символы — " +
-			    "клавишами. Окно игры выходит вперёд. По опции пользователя «Клавиши в игре на этом ПК» (по умолчанию — спросить " +
-			    "окном в UDB). Пока игра стоит на точке, клавиши ждут в очереди.",
+			    "Нажать клавиши в игре UZDoom: «{DOWN}{ENTER}», «{W 800}» — держать W 800 мс, «{F1}», простые символы — клавишами. " +
+			    "На этом ПК окно игры выходит вперёд, по опции пользователя «Клавиши в игре на этом ПК» (по умолчанию — спросить " +
+			    "окном в UDB). На машине (target remote) — в экран Xvfb игры, без вопросов. Пока игра стоит на точке — отказ.",
 			    Schema("keys!", "string", "клавиши", "gap_ms", "integer", "пауза между клавишами, по умолчанию 120"), a =>
 			{
 				string keys = Plain(Str(a, "keys"), 500, "keys");
 				NotStopped();
+				DebugSession rs = plug.CurrentDebug;
+				if(rs != null && !rs.Ended && rs.Target == "remote") return ToolResult.Text(BuilderPlug.RemoteKeys(rs, keys, Int(a, "gap_ms", 120)));
 				plug.GameWindowHandle();
 				string denied = plug.AskGameKeys("нажать клавиши: " + keys);
 				if(denied != null) return ToolResult.Error(denied);
@@ -315,13 +330,23 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			});
 
 			Dbg("dbg_game_console", true,
-			    "Команда в консоль UZDoom на этом ПК (открыть консоль ~, набрать, Enter, закрыть). По той же опции, что dbg_game_keys. " +
-			    "В ответе — новый вывод игры.",
+			    "Команда в консоль UZDoom (открыть консоль ~, набрать, Enter, закрыть): на этом ПК — по той же опции, что " +
+			    "dbg_game_keys; на машине (target remote) — без вопросов. Открытое меню (PDA, главное) консоль не пускает — сначала " +
+			    "dbg_game_keys «{ESC}»; заставка в начале карты (брифинг, пока оружие не в руках) тоже забирает ввод. В ответе — " +
+			    "новый вывод игры и echoed: дошла ли команда (эхо «]команда» в выводе); echoed false — консоль не открылась, " +
+			    "буквы могли уйти в игру как клавиши.",
 			    Schema("command!", "string", "команда, например «give all» или «map MAP02»",
 			           "keep_open", "boolean", "не закрывать консоль"), a =>
 			{
 				string cmd = Plain(Str(a, "command"), 300, "command");
 				NotStopped();
+				DebugSession rs = plug.CurrentDebug;
+				if(rs != null && !rs.Ended && rs.Target == "remote")
+				{
+					int rfrom = rs.OutputCount;
+					string rr = BuilderPlug.RemoteConsole(rs, cmd, !Bool(a, "keep_open", false));
+					return ToolResult.Json(ConsoleResult(rs, rfrom, cmd, rr));
+				}
 				plug.GameWindowHandle();
 				string denied = plug.AskGameKeys("ввести в консоль: " + cmd);
 				if(denied != null) return ToolResult.Error(denied);
@@ -329,14 +354,43 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				DebugSession s = plug.CurrentDebug;
 				int from = s != null ? s.OutputCount : 0;
 				string r = GameWindow.Console(plug.GameWindowHandle(), cmd, !Bool(a, "keep_open", false));
-				Thread.Sleep(800);
-				Dictionary<string, object> d = new Dictionary<string, object> { { "result", r } };
-				if(s != null) d["output"] = s.OutputRange(from, 40);
-				return ToolResult.Json(d);
+				if(s == null) return ToolResult.Json(new Dictionary<string, object> { { "result", r } });
+				return ToolResult.Json(ConsoleResult(s, from, cmd, r));
 			});
 		}
 
 		#region ================== Helpers
+
+		// Ответ dbg_game_console: консоль печатает введённую команду строкой «]команда» — по ней видно, дошла ли она.
+		// Ввод может забрать игра (меню, PDA, заставка в начале карты): тогда первая ~ теряется, буквы уходят в игру,
+		// а последняя ~ консоль открывает — снаружи «отправлено», а команды не было
+		private static Dictionary<string, object> ConsoleResult(DebugSession s, int from, string cmd, string result)
+		{
+			Dictionary<string, object> d = new Dictionary<string, object> { { "result", result } };
+			if(!s.GameOutput)
+			{
+				Thread.Sleep(800);
+				d["output"] = s.OutputRange(from, 40);
+				return d;
+			}
+			string echo = "]" + cmd.Trim();
+			DateTime end = DateTime.UtcNow.AddMilliseconds(3000);
+			bool echoed = false;
+			while(true)
+			{
+				echoed = s.OutputRange(from, 400).Any(l => l.TrimEnd().EndsWith(echo, StringComparison.Ordinal));
+				if(echoed || DateTime.UtcNow > end) break;
+				Thread.Sleep(100);
+			}
+			if(echoed) Thread.Sleep(500);        // вывод самой команды идёт следом за эхом
+			d["output"] = s.OutputRange(from, 40);
+			d["echoed"] = echoed;
+			if(!echoed)
+				d["warning"] = "эха команды в выводе игры нет — консоль, похоже, не открылась (ввод забрала игра: меню, PDA, " +
+				               "заставка), набранные буквы могли уйти в игру как клавиши, а консоль теперь может быть открыта. " +
+				               "dbg_game_screenshot; открыта — dbg_game_keys «{ESC}», затем повторить";
+			return d;
+		}
 
 		// Текст для клавиш и консоли: без управляющих символов (человек видит в окне вопроса ровно то, что уйдёт в игру)
 		private static string Plain(string s, int max, string name)
@@ -387,8 +441,9 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			return list;
 		}
 
-		// breakpoints у dbg_start: [{file, lines | line, condition}] — в хранилище
-		private void StoreBreakpoints(Dictionary<string, object> a, BreakpointStore store)
+		// breakpoints у dbg_start: [{file, lines | line, condition}] — в хранилище. lenient (remote): файла нет в клоне на ПК —
+		// путь как есть (он может быть только в рабочей копии на машине; не найдётся и там — замечание в ответе dbg_start)
+		private void StoreBreakpoints(Dictionary<string, object> a, BreakpointStore store, bool lenient)
 		{
 			IEnumerable objs = Arg(a, "breakpoints") as IEnumerable;
 			if(objs != null && !(objs is string))
@@ -398,7 +453,7 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 				Dictionary<string, List<BreakpointSpec>> files = new Dictionary<string, List<BreakpointSpec>>(StringComparer.OrdinalIgnoreCase);
 				foreach(Dictionary<string, object> b in objs.OfType<Dictionary<string, object>>())
 				{
-					string key = DebugSession.ProjectKey(v.ToEngine(Str(b, "file")));
+					string key = KeyOf(v, Str(b, "file"), lenient);
 					List<int> lines = Ints(b, "lines");
 					if(Arg(b, "line") != null) lines.Add(Int(b, "line", 0));
 					List<BreakpointSpec> specs = lines.Select(l => new BreakpointSpec { Line = l, Condition = Str(b, "condition"), HitCondition = Str(b, "hit_condition"), LogMessage = Str(b, "log") }).ToList();
@@ -414,6 +469,19 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			List<string> funcs = Strs(a, "functions");
 			if(funcs != null) { store.Functions.Clear(); store.Functions.AddRange(funcs); }
 			if(Arg(a, "exceptions") != null) store.Exceptions = Bool(a, "exceptions", true);
+		}
+
+		private static string KeyOf(DebugSession v, string file, bool lenient)
+		{
+			try { return DebugSession.ProjectKey(v.ToEngine(file)); }
+			catch(ArgumentException)
+			{
+				if(!lenient || string.IsNullOrEmpty(file)) throw;
+				string f = file.Replace('\\', '/').TrimStart('/');
+				if(f.StartsWith("src/", StringComparison.OrdinalIgnoreCase)) f = f.Substring(4);
+				if(Path.IsPathRooted(file) || f.Split('/').Contains("..") || f.Length == 0) throw;
+				return DebugSession.ProjectKey(f);
+			}
 		}
 
 		private static Dictionary<string, object> StoreJson(BreakpointStore store)
@@ -447,6 +515,12 @@ namespace CodeImp.DoomBuilder.ZTProject.Mcp
 			{
 				d["map"] = s.MapName;
 				try { d["pid"] = s.Game.Id; d["game_running"] = !s.Game.HasExited; } catch(Exception) { }
+			}
+			if(s.Target == "remote")
+			{
+				if(s.MapName != null) d["map"] = s.MapName;
+				d["tunnel"] = "127.0.0.1:" + s.LocalPort;
+				try { d["tunnel_alive"] = s.Tunnel != null && !s.Tunnel.HasExited; } catch(Exception) { }
 			}
 			return d;
 		}

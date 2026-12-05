@@ -21,7 +21,8 @@ using CodeImp.DoomBuilder.ZTProject.Mcp;
 
 namespace CodeImp.DoomBuilder.ZTProject
 {
-	// Отладка ZScript в UZDoom на этом ПК (ZT/uzdoom-plan.md §4, этап 3): DAP-клиент плагина, инструменты MCP dbg_*.
+	// Отладка ZScript в UZDoom на этом ПК (ZT/uzdoom-plan.md §4, этап 3; на ИИ-машине — BuilderPlug.DebugRemote.cs, этап 4):
+	// DAP-клиент плагина, инструменты MCP dbg_*.
 	// launch — UZDoom с модом в порядке ZeroTolerance.bat, src/ рабочей копии вместо pk3, открытая карта проекта (как у
 	// «Тест карты»), -debug <порт>; attach — к уже запущенной игре с отладчиком (vm_debug или -debug). Точки — в путях
 	// проекта (src/...), живут между запусками. Клавиши и консоль в окне игры — по опции «Клавиши в игре на этом ПК»
@@ -42,6 +43,8 @@ namespace CodeImp.DoomBuilder.ZTProject
 		private ToolStripStatusLabel dbglabel;
 		private ToolStripSeparator dbgseparator;
 		private volatile string dbgwhere = "";
+		private volatile bool dbgcancel;                 // «Остановить» во время dbg_start: запуск бросить
+		private volatile Process dbgstartproc;           // ssh запуска на машине — снять при отмене
 
 		#endregion
 
@@ -101,8 +104,11 @@ namespace CodeImp.DoomBuilder.ZTProject
 			dbg = null;
 			if(s != null)
 			{
-				try { s.Disconnect(s.Game != null); } catch(Exception) { }
+				bool remote = s.Target == "remote";
+				try { s.Disconnect(s.Game != null || (remote && s.Mode == "launch")); } catch(Exception) { }
 				KillGame(s);
+				// игру на машине — закрыть (иначе она висела бы там до следующего запуска); UDB ждёт не дольше 8 с
+				if(remote) Task.Run(() => RemoteCleanup(s, s.Mode == "launch")).Wait(8000);
 			}
 			if(dbglabel != null) General.MainWindow.RemoveStatusItem(dbglabel);
 			if(dbgseparator != null) General.MainWindow.RemoveStatusItem(dbgseparator);
@@ -123,8 +129,10 @@ namespace CodeImp.DoomBuilder.ZTProject
 				dbgseparator.Visible = on;
 				if(on)
 				{
-					dbglabel.Text = "Отладка: " + state;
-					dbglabel.ToolTipText = "ZT: отладка ZScript в UZDoom (" + s.Mode + ", порт " + s.Port + ")\nостановить — ZT → Отладка ZScript";
+					bool remote = s.Target == "remote";
+					dbglabel.Text = (remote ? "Отладка (машина): " : "Отладка: ") + state;
+					dbglabel.ToolTipText = "ZT: отладка ZScript в UZDoom " + (remote ? "на ИИ-машине" : "на этом ПК") + " (" + s.Mode + ", порт " + s.Port +
+					                       (remote ? ", туннель 127.0.0.1:" + s.LocalPort : "") + ")\nостановить — ZT → Отладка ZScript";
 				}
 			}
 		}
@@ -172,6 +180,9 @@ namespace CodeImp.DoomBuilder.ZTProject
 			public List<string> Args = new List<string>();
 			public bool Fullscreen;
 			public string Backend = "opengl";       // opengl | vulkan | ini (как в ini игры)
+			public string Target = "local";         // local | remote (ИИ-машина)
+			public string Wad = "auto";             // remote: WAD карт рабочей копии — auto | yes | no
+			public bool FullGfx;                    // remote: графика из ini владельца (по умолчанию облегчённая — без видеокарты)
 		}
 
 		private sealed class LaunchPlan
@@ -187,13 +198,17 @@ namespace CodeImp.DoomBuilder.ZTProject
 		{
 			lock(dbglock)
 			{
+				dbgcancel = false;
 				string closed = dbg != null ? DebugStop(false) : null;
 				string dir = ProjectDir;
 				if(!ProjectMap.IsProjectDir(dir)) throw new InvalidOperationException("папка проекта не выбрана");
 				string src = Path.Combine(dir, "src");
 				DebugSession s;
 				LaunchPlan lp = null;
-				if(o.Mode == "attach")
+				string remotehold = null;
+				Dictionary<string, object> remoteinfo = null;
+				if(o.Target == "remote") s = RemoteStart(o, out remotehold, out remoteinfo);
+				else if(o.Mode == "attach")
 				{
 					int port = o.Port > 0 ? o.Port : DEBUG_PORT;
 					s = new DebugSession("local", "attach", port, src);
@@ -211,6 +226,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 					DateTime end = DateTime.UtcNow.AddMilliseconds(o.WaitMs);
 					while(s.Dap == null)
 					{
+						if(dbgcancel) { KillGame(s); throw new OperationCanceledException("запуск отладки отменён"); }
 						if(s.Game.HasExited) throw new InvalidOperationException("игра закрылась до подключения отладчика (код " + s.Game.ExitCode + ")" + Tail(s, 15));
 						if(DateTime.UtcNow > end) { KillGame(s); throw new InvalidOperationException("порт отладчика " + lp.Port + " не открылся за " + o.WaitMs / 1000 + " с" + Tail(s, 15)); }
 						s.Dap = DapClient.TryConnect("127.0.0.1", lp.Port, 1000);
@@ -221,37 +237,51 @@ namespace CodeImp.DoomBuilder.ZTProject
 				DebugSession session = s;
 				s.Changed = () => DebugChanged(session);
 				s.Dap.OnEvent = s.OnEvent;
-				s.Dap.OnClosed = reason => session.End(reason);
-				s.Holding = lp != null && lp.Go != null;
+				// туннель несёт и вывод игры: дать дойти последним строкам (Fatal Error, код выхода), потом закрыть
+				s.Dap.OnClosed = reason => { session.End(reason); Task.Delay(2000).ContinueWith(t => KillTunnel(session)); };
+				s.Holding = (lp != null && lp.Go != null) || remotehold != null;
 				s.Dap.Start();
 				List<string> notes = new List<string>();
 				List<object> bps;
 				try
 				{
 					s.Handshake();
-					if(!s.SrcLoaded) notes.Add("ресурса " + src + " среди загруженных нет — точки в src/ не сработают (игра запущена не с src/ этого проекта?)");
+					if(!s.SrcLoaded) notes.Add("ресурса " + s.SrcDir + " среди загруженных нет — точки в src/ не сработают (игра запущена не с src/ этого проекта?)");
 					bps = s.ApplyStore(bpstore.Snapshot(), notes);
 					s.Req("configurationDone", null);
 					if(lp != null && lp.Go != null) ReleaseHold(lp);
+					if(remotehold != null) RemoteGo(s, remotehold, o.Skill);
 				}
 				catch(Exception)
 				{
-					s.Disconnect(s.Game != null);
+					bool ours = s.Game != null || (s.Target == "remote" && s.Mode == "launch");
+					s.Disconnect(ours);
 					KillGame(s);
+					if(s.Target == "remote") RemoteCleanup(s, s.Mode == "launch");
 					throw;
 				}
 				dbg = s;
 				Ui(UpdateDebugUi);
-				General.WriteLogLine("ZT: отладка " + s.Mode + ", порт " + s.Port + (s.Game != null ? ": " + s.GameExe + " " + s.GameArgs : ""));
+				General.WriteLogLine("ZT: отладка " + s.Mode + (s.Target == "remote" ? " на машине " + s.Host + ", туннель 127.0.0.1:" + s.LocalPort + " -> " : ", ") +
+				                     "порт " + s.Port + (s.Game != null ? ": " + s.GameExe + " " + s.GameArgs : ""));
 
 				Dictionary<string, object> r = new Dictionary<string, object>
 				{
-					{ "state", DebugStateText(s) }, { "mode", s.Mode }, { "port", s.Port }, { "src_module", s.Archive },
+					{ "state", DebugStateText(s) }, { "target", s.Target }, { "mode", s.Mode }, { "port", s.Port }, { "src_module", s.Archive },
 					{ "breakpoints", bps }, { "exception_filters", s.ExceptionFilters.Select(f => DebugSession.Get(f, "filter")).ToList() },
 					{ "exceptions", bpstore.Snapshot().Exceptions }
 				};
 				if(s.Game != null) { r["pid"] = s.Game.Id; r["map"] = s.MapName; }
-				if(lp != null && lp.Go != null) r["hold"] = "игра ждала на заставке, пока ставились точки; карта " + s.MapName + " загружается — dbg_wait";
+				if(s.Target == "remote")
+				{
+					if(s.MapName != null) r["map"] = s.MapName;
+					foreach(string k in new[] { "seconds", "wad_built", "work" })
+						if(DebugSession.Get(remoteinfo, k) != null) r[k] = DebugSession.Get(remoteinfo, k);
+					r["screen"] = "экран Xvfb на машине: dbg_game_screenshot, dbg_game_keys, dbg_game_console — без вопросов";
+				}
+				if((lp != null && lp.Go != null) || remotehold != null)
+					r["hold"] = "игра ждала на заставке, пока ставились точки; карта " + s.MapName + " загружается — dbg_wait" +
+					            (s.Target == "remote" ? " (на машине без видеокарты — до минуты)" : "");
 				if(closed != null) notes.Insert(0, "прежний сеанс: " + closed);
 				if(notes.Count > 0) r["notes"] = notes;
 				r["output_tail"] = s.OutputRange(Math.Max(0, s.OutputCount - 15), 15);
@@ -369,6 +399,7 @@ namespace CodeImp.DoomBuilder.ZTProject
 				StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
 			};
 			Process p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+			s.GameOutput = true;
 			p.OutputDataReceived += (o, a) => { if(a.Data != null) s.AddLine(a.Data); };
 			p.ErrorDataReceived += (o, a) => { if(a.Data != null) s.AddLine(a.Data); };
 			p.Exited += (o, a) =>
@@ -399,11 +430,35 @@ namespace CodeImp.DoomBuilder.ZTProject
 		// Закончить сеанс: отключиться; игру, запущенную нами, — закрыть (keepgame — оставить)
 		internal string DebugStop(bool keepgame)
 		{
-			lock(dbglock)
+			// Идёт dbg_start (замок занят): отменить его — снять ssh запуска на машине, не ждать порт игры
+			bool cancelled = false;
+			if(!Monitor.TryEnter(dbglock))
+			{
+				cancelled = true;
+				dbgcancel = true;
+				Process sp = dbgstartproc;
+				if(sp != null) try { if(!sp.HasExited) sp.Kill(); } catch(Exception) { }
+				Monitor.Enter(dbglock);
+			}
+			try { return DebugStopLocked(keepgame, cancelled); }
+			finally { Monitor.Exit(dbglock); }
+		}
+
+		private string DebugStopLocked(bool keepgame, bool cancelled)
+		{
 			{
 				DebugSession s = dbg;
-				if(s == null) return "сеанса отладки нет";
+				if(s == null) return cancelled ? "запуск отладки отменён" : "сеанса отладки нет";
 				dbg = null;
+				if(s.Target == "remote")
+				{
+					bool launched = s.Mode == "launch";
+					s.Disconnect(launched && !keepgame);
+					RemoteCleanup(s, launched && !keepgame);
+					s.End("остановлен");
+					Ui(UpdateDebugUi);
+					return "отладка остановлена" + (launched ? (keepgame ? ", игра на машине оставлена" : ", игра на машине закрыта") : "");
+				}
 				bool ours = s.Game != null && !s.Game.HasExited;
 				s.Disconnect(ours && !keepgame);
 				if(ours && !keepgame)
