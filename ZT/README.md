@@ -4,7 +4,8 @@
 (`upstream` — UltimateDoomBuilder/UltimateDoomBuilder). Планы — [workbench-plan.md](workbench-plan.md) (весь
 инструмент, этапы и решения) и [mcp-plan.md](mcp-plan.md) (MCP-сервер в UDB). Как подключить дизайнера (ветка
 `design`) — [design-setup.md](design-setup.md): у него `ZT-Setup.cmd` из архива UDB, у владельца
-`ZT\setup\Add-Designer.ps1`.
+`ZT\setup\Add-Designer.ps1`. UZDoom рядом с GZDoom и отладка ZScript через MCP — [uzdoom-plan.md](uzdoom-plan.md)
+(план, решения приняты 05.12).
 
 ## Ветки форка
 
