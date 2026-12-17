@@ -61,9 +61,11 @@
    Нужна своя подписка Claude: Pro, Max или место в Team.
 7. **Папка игры** — перетащи мышкой папку, где лежит `gzdoom.exe`, прямо в чёрное окно и нажми Enter.
    Если окно напишет «В папке игры нет: …», попроси у владельца архив `zt-game-files.zip` и распакуй его в папку игры.
+   Сторонние моды (laser-sight, ZFootSteps и другие) теперь внутри `ZeroTolerance.pk3`: если они остались в
+   `ZeroTolerance.bat` с прежних времён, ZT-Setup сам уберёт их оттуда (прежний bat — рядом, `.bak-mods`).
 8. **UZDoom** (по желанию) — второй движок: проверка мода и тест карты в нём на этом ПК. Не нужен — просто Enter.
    Нужен — скачай с https://github.com/UZDoom/UZDoom/releases версию 5.0.3 для Windows, распакуй в свою папку и
-   перетащи её в окно. Моды и IWAD ZT-Setup скопирует туда из папки игры сам. Отладке из чата UZDoom на ПК не нужен.
+   перетащи её в окно. `ZeroTolerance.bat` и IWAD ZT-Setup скопирует туда из папки игры сам. Отладке из чата UZDoom на ПК не нужен.
 9. «Запустить UDB сейчас?» — нажми Enter.
 
 ### Шаг 5. Первый запуск UDB
@@ -111,10 +113,11 @@ ZT → Отладка ZScript → «Клавиши в игре на этом П�
 Отдавать только сборку, которую ты сам проверил.
 
 Если у дизайнера нет папки с игрой, отправь ещё GZDoom g4.14.0 ([релизы](https://github.com/ZDoom/gzdoom/releases))
-и архив сторонних файлов:
+и архив файлов запуска (сторонние моды — laser-sight, ZFootSteps, LastWeapon, StatusReportBigFont, DAMAGEFX,
+aim_assist — с 05.12.2026 встроены в `ZeroTolerance.pk3`, отдельно их не отправляй):
 ```powershell
 $g = "C:\Users\Ser\source\repos\GZDoomZeroTolerance\gzdoom"
-$f = "ZeroTolerance.bat", "ZeroTolerance Freedoom.bat", "laser-sight-v0.6.pk3", "ZFootSteps.pk3", "LastWeapon.pk3", "StatusReportBigFont.pk3", "DAMAGEFX.wad", "aim_assist_0.8.1.pk3"
+$f = "ZeroTolerance.bat", "ZeroTolerance Freedoom.bat"
 Compress-Archive -Path ($f | ForEach-Object { Join-Path $g $_ }) -DestinationPath "$env:USERPROFILE\Desktop\zt-game-files.zip" -Force
 ```
 `doom2.wad` не отправляй — у дизайнера свой (или `freedoom2.wad` и `ZeroTolerance Freedoom.bat`).

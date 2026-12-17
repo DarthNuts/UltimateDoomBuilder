@@ -211,7 +211,28 @@ while (-not $GameDir -or -not (Test-Path (Join-Path $GameDir 'gzdoom.exe'))) {
 }
 $GameDir = (Resolve-Path $GameDir).Path
 $saved.game = $GameDir; Save-State
-$files = 'ZeroTolerance.bat', 'laser-sight-v0.6.pk3', 'ZFootSteps.pk3', 'LastWeapon.pk3', 'StatusReportBigFont.pk3', 'DAMAGEFX.wad', 'aim_assist_0.8.1.pk3'
+# Сторонние моды (laser-sight, ZFootSteps, LastWeapon, StatusReportBigFont, DAMAGEFX, aim_assist) с 05.12.2026 встроены в
+# ZeroTolerance.pk3: в папке игры нужен только ZeroTolerance.bat, а из bat-файлов запуска их убираем — иначе двойная
+# загрузка (дубли классов и cvar). Прежний bat остаётся рядом (.bak-mods)
+$files = @('ZeroTolerance.bat')
+$embedded = 'laser-sight-v0.6.pk3', 'ZFootSteps.pk3', 'LastWeapon.pk3', 'StatusReportBigFont.pk3', 'DAMAGEFX.wad',
+	'aim_assist_0.8.1.pk3', 'aim_assist_0.8.2.pk3'
+function Remove-EmbeddedMods($dir) {
+	$latin1 = [Text.Encoding]::GetEncoding(28591)   # байт в байт: bat может быть не в UTF-8
+	foreach ($b in 'ZeroTolerance.bat', 'ZeroTolerance Freedoom.bat', 'UZDoom-ZeroTolerance.bat') {
+		$bp = Join-Path $dir $b
+		if (-not (Test-Path $bp)) { continue }
+		$text = [IO.File]::ReadAllText($bp, $latin1)
+		$new = $text
+		foreach ($m in $embedded) { $new = $new -replace ('[ \t]+-file[ \t]+"?' + [regex]::Escape($m) + '"?'), '' }
+		if ($new -ne $text) {
+			Copy-Item $bp "$bp.bak-mods" -Force
+			[IO.File]::WriteAllText($bp, $new, $latin1)
+			Ok "${b}: встроенные в pk3 моды убраны из запуска (прежний — $b.bak-mods)"
+		}
+	}
+}
+Remove-EmbeddedMods $GameDir
 $missing = @($files | Where-Object { -not (Test-Path (Join-Path $GameDir $_)) })
 if (-not ((Test-Path (Join-Path $GameDir 'doom2.wad')) -or (Test-Path (Join-Path $GameDir 'freedoom2.wad')))) { $missing += 'doom2.wad (или freedoom2.wad)' }
 if ($missing.Count -gt 0) {
@@ -244,6 +265,7 @@ if ($UzdoomDir) {
 			if ((Test-Path $src) -and -not (Test-Path (Join-Path $UzdoomDir $f))) { Copy-Item $src $UzdoomDir; $copied += $f }
 		}
 		if ($copied.Count -gt 0) { Say ('скопировано из папки игры: ' + ($copied -join ', ')) }
+		Remove-EmbeddedMods $UzdoomDir
 		Ok "папка UZDoom: $UzdoomDir"
 	}
 }
